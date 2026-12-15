@@ -24,8 +24,9 @@ It's possible to just develop only the parser library -- all you need to do is i
 
 ## Project Status
 
-This project is still in development. Currently it's not functional but the base classes should be feature-complete for partial use
-in your custom implementation.
+The `mmd_parser` package is functional: it parses and writes PMX 2.0/2.1 models
+(see `packages/mmd_parser/README.md`). The Flutter viewer is still a template
+and does not yet load models.
 
 ## Copyright
 

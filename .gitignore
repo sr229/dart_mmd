@@ -4,3 +4,10 @@
 
 # FVM Version Cache
 .fvm/
+
+# MMD model/motion data (local test fixtures only; never commit)
+*.pmx
+*.pmd
+*.vmd
+*.vpd
+/dataset/
