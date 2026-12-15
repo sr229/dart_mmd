@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'model/vectors.dart';
 import 'text_codec.dart';
+import 'vmd/shift_jis.dart';
 
 /// Little-endian byte builder mirroring [PmxReader].
 class PmxWriter {
@@ -34,6 +35,19 @@ class PmxWriter {
     final bytes = Uint8List(4);
     ByteData.view(bytes.buffer).setInt32(0, value, Endian.little);
     _builder.add(bytes);
+  }
+
+  void writeUint32(int value) {
+    RangeError.checkValueInInterval(value, 0, 0xFFFFFFFF, 'value');
+    final bytes = Uint8List(4);
+    ByteData.view(bytes.buffer).setUint32(0, value, Endian.little);
+    _builder.add(bytes);
+  }
+
+  /// Writes [text] as a fixed-width Shift-JIS name field (VMD style),
+  /// NUL-padded to [width] bytes.
+  void writeFixedName(String text, int width) {
+    _builder.add(encodeFixedShiftJisName(text, width, what: 'name'));
   }
 
   void writeFloat32(double value) {

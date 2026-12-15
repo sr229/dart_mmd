@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'errors.dart';
 import 'model/vectors.dart';
 import 'text_codec.dart';
+import 'vmd/shift_jis.dart';
 
 /// Bounds-checked little-endian cursor over a PMX byte buffer.
 ///
@@ -99,6 +100,23 @@ class PmxReader {
     _require(4, 'int32');
     final value = _data.getInt32(_offset, Endian.little);
     _offset += 4;
+    return value;
+  }
+
+  int readUint32() {
+    _require(4, 'uint32');
+    final value = _data.getUint32(_offset, Endian.little);
+    _offset += 4;
+    return value;
+  }
+
+  /// Reads a fixed-width Shift-JIS (CP932) name field of [width]
+  /// bytes (VMD style): up to the first NUL, never splitting a
+  /// two-byte character at the field edge.
+  String readFixedName(int width) {
+    _require(width, 'fixed-width name');
+    final value = decodeFixedSjisName(_bytes, _offset, width, section: section);
+    _offset += width;
     return value;
   }
 
