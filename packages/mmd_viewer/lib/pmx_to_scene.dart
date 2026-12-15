@@ -1,50 +1,99 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:dart_mmd_parser/dart_mmd_parser.dart';
-import 'package:flutter_scene/flutter_scene.dart';
+import 'package:flutter_scene/scene.dart';
 import 'package:vector_math/vector_math.dart';
 
-/// Converts parser output to flutter_scene resources.
+/// Result of converting a [PmxModel] into `flutter_scene` resources.
+class PmxSceneResult {
+  const PmxSceneResult({
+    required this.node,
+    required this.primitives,
+    required this.geometries,
+    required this.bounds,
+  });
+
+  final Node node;
+  final List<MeshPrimitive> primitives;
+  final List<MeshGeometry> geometries;
+  final Aabb3 bounds;
+}
+
+/// Converts parser output to `flutter_scene` resources.
 ///
-/// Phase A renders the mesh in bind pose with per-material diffuse
-/// colours. CPU skinning (LBS over BDEF1/2/4, SDEF approximated as
-/// LBS) lands in Phase B; VMD playback in Phase C.
+/// Builds updatable [MeshGeometry] buffers so CPU skinning can update vertex
+/// positions and normals each frame during VMD playback.
 class PmxSceneConverter {
   const PmxSceneConverter({this.resolveTexture});
 
   /// Loads a texture by its PMX-relative path, or returns null when
-  /// unavailable. The app supplies this (file picker / assets).
+  /// unavailable.
   final Future<Texture2D?> Function(String path)? resolveTexture;
 
-  /// Builds one [MeshGeometry] per material plus its material.
-  ///
-  /// Returns primitives (geometry + material) in material order and a
-  /// single combined node for the model.
-  Future<({Node node, List<MeshPrimitive> primitives})> toPrimitives(
-    PmxModel model,
-  ) async {
+  /// Builds one [MeshGeometry] per material plus its material, and computes
+  /// the bind-pose bounding box.
+  Future<PmxSceneResult> toPrimitives(PmxModel model) async {
     final primitives = <MeshPrimitive>[];
+    final geometries = <MeshGeometry>[];
+    final bounds = _computeBounds(model.vertices);
     var faceCursor = 0;
 
     for (final material in model.materials) {
       final triCount = material.surfaceCount ~/ 3;
       if (triCount <= 0) continue;
-      final tris = model.faces.sublist(faceCursor, faceCursor + triCount);
-      faceCursor += triCount;
+      final end = math.min(faceCursor + triCount, model.faces.length);
+      if (faceCursor >= end) break;
+      final tris = model.faces.sublist(faceCursor, end);
+      faceCursor = end;
 
-      final geometry = _buildGeometry(model.vertices, tris);
+      final geometry = _buildGeometry(model.vertices, tris, bounds);
       final pbr = await _buildMaterial(model, material);
+      geometries.add(geometry);
       primitives.add(MeshPrimitive(geometry, pbr));
     }
 
     final node = Node(name: model.name.isNotEmpty ? model.name : 'PMX model');
-    node.mesh = Mesh.primitives(primitives: primitives);
-    return (node: node, primitives: primitives);
+    if (primitives.isNotEmpty) {
+      node.mesh = Mesh.primitives(primitives: primitives);
+    }
+    return PmxSceneResult(
+      node: node,
+      primitives: primitives,
+      geometries: geometries,
+      bounds: bounds,
+    );
+  }
+
+  Aabb3 _computeBounds(List<PmxVertex> vertices) {
+    if (vertices.isEmpty) {
+      return Aabb3.minMax(Vector3(-1, 0, -1), Vector3(1, 2, 1));
+    }
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var minZ = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
+    var maxZ = double.negativeInfinity;
+    for (final v in vertices) {
+      final p = v.position;
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.z < minZ) minZ = p.z;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    return Aabb3.minMax(
+      Vector3(minX, minY, minZ),
+      Vector3(maxX, maxY, maxZ),
+    );
   }
 
   MeshGeometry _buildGeometry(
     List<PmxVertex> vertices,
     List<(int, int, int)> tris,
+    Aabb3 bounds,
   ) {
     final positions = Float32List(vertices.length * 3);
     final normals = Float32List(vertices.length * 3);
@@ -67,7 +116,10 @@ class PmxSceneConverter {
     for (final (a, b, c) in tris) {
       // PMX faces are clockwise when viewed from outside; reverse to
       // counter-clockwise for the renderer's front-face convention.
-      indices..add(a)..add(c)..add(b);
+      indices
+        ..add(a)
+        ..add(c)
+        ..add(b);
     }
 
     return MeshGeometry.fromArrays(
@@ -75,6 +127,8 @@ class PmxSceneConverter {
       normals: normals,
       texCoords: texCoords,
       indices: indices,
+      bounds: bounds,
+      storage: GeometryStorage.updatable,
     );
   }
 

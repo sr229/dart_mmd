@@ -1,5 +1,5 @@
 name: mmd_viewer
-description: "A new Flutter project."
+description: "MMD (MikuMikuDance) demo viewer: renders PMX models and plays VMD motion via flutter_scene."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -19,7 +19,10 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 version: 1.0.0+1
 
 environment:
-  sdk: ">=3.1.0 <4.0.0"
+  # flutter_scene 0.24.6 requires Flutter >= 3.47 (Dart >= 3.10);
+  # dart_mmd_parser requires Dart ^3.14.0.
+  sdk: ^3.14.0
+  flutter: ">=3.47.0"
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -31,10 +34,25 @@ dependencies:
   flutter:
     sdk: flutter
 
+  # Local parser (PMX 2.0/2.1 + VMD) — the viewer feeds flutter_scene
+  # geometry programmatically from these typed classes.
+  dart_mmd_parser:
+    path: ../mmd_parser
+
+  # flutter_scene mainline renderer (Flutter GPU / Impeller).
+  flutter_scene: ^0.24.6
+
+  # Native file pickers for .pmx / .vmd loading (desktop + web + mobile).
+  file_selector: ^1.0.3
+
+  # Vector math for camera/bone transforms.
+  vector_math: ^2.2.0
+
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.6
+  archive: ^4.7.1
 
 dev_dependencies:
   flutter_test:
