@@ -12,6 +12,9 @@ class PlaybackBar extends StatelessWidget {
     required this.maxFrame,
     required this.speed,
     required this.loopMode,
+    required this.hasAudio,
+    required this.isMuted,
+    required this.volume,
     required this.hasPreviousTrack,
     required this.hasNextTrack,
     required this.activeTrackName,
@@ -21,6 +24,8 @@ class PlaybackBar extends StatelessWidget {
     required this.onSeek,
     required this.onSpeedChanged,
     required this.onCycleLoopMode,
+    required this.onToggleMute,
+    required this.onVolumeChanged,
     required this.onPreviousTrack,
     required this.onNextTrack,
   });
@@ -31,6 +36,9 @@ class PlaybackBar extends StatelessWidget {
   final int maxFrame;
   final double speed;
   final MmdLoopMode loopMode;
+  final bool hasAudio;
+  final bool isMuted;
+  final double volume;
   final bool hasPreviousTrack;
   final bool hasNextTrack;
   final String? activeTrackName;
@@ -41,6 +49,8 @@ class PlaybackBar extends StatelessWidget {
   final ValueChanged<double> onSeek;
   final ValueChanged<double> onSpeedChanged;
   final VoidCallback onCycleLoopMode;
+  final VoidCallback onToggleMute;
+  final ValueChanged<double> onVolumeChanged;
   final VoidCallback onPreviousTrack;
   final VoidCallback onNextTrack;
 
@@ -189,6 +199,37 @@ class PlaybackBar extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    IconButton(
+                      tooltip: isMuted ? 'Unmute audio' : 'Mute audio',
+                      onPressed: hasAudio ? onToggleMute : null,
+                      icon: Icon(
+                        isMuted || volume == 0.0
+                            ? Icons.volume_off
+                            : volume < 0.5
+                            ? Icons.volume_down
+                            : Icons.volume_up,
+                        size: 20,
+                      ),
+                    ),
+                    if (hasAudio)
+                      SizedBox(
+                        width: 84,
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 3,
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 6,
+                            ),
+                            overlayShape: const RoundSliderOverlayShape(
+                              overlayRadius: 12,
+                            ),
+                          ),
+                          child: Slider(
+                            value: isMuted ? 0.0 : volume.clamp(0.0, 1.0),
+                            onChanged: onVolumeChanged,
+                          ),
+                        ),
+                      ),
                     PopupMenuButton<double>(
                       tooltip: 'Playback speed',
                       initialValue: speed,

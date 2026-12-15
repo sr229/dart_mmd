@@ -20,11 +20,38 @@ class ZipModelEntry {
   }
 }
 
+/// Audio file extensions supported for MMD playback.
+const List<String> kSupportedAudioExtensions = [
+  'mp3',
+  'wav',
+  'ogg',
+  'm4a',
+  'aac',
+  'flac',
+];
+
+bool isAudioFileName(String name) {
+  final lower = name.toLowerCase();
+  return kSupportedAudioExtensions.any((ext) => lower.endsWith('.$ext'));
+}
+
+String? mimeTypeForAudioFile(String name) {
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  return null;
+}
+
 /// Contents extracted from an MMD `.zip` bundle.
 class MmdZipBundle {
   MmdZipBundle({
     required this.pmxEntries,
     required this.vmdEntries,
+    required this.audioEntries,
     required Map<String, Uint8List> filesByPath,
   }) : _filesByPath = filesByPath,
        _filesByLowerPath = {
@@ -33,6 +60,7 @@ class MmdZipBundle {
 
   final List<ZipModelEntry> pmxEntries;
   final List<ZipModelEntry> vmdEntries;
+  final List<ZipModelEntry> audioEntries;
   final Map<String, Uint8List> _filesByPath;
   final Map<String, Uint8List> _filesByLowerPath;
 
@@ -50,6 +78,7 @@ MmdZipBundle extractMmdZip(Uint8List zipBytes) {
   final archive = ZipDecoder().decodeBytes(zipBytes);
   final pmxEntries = <ZipModelEntry>[];
   final vmdEntries = <ZipModelEntry>[];
+  final audioEntries = <ZipModelEntry>[];
   final filesByPath = <String, Uint8List>{};
 
   for (final file in archive) {
@@ -63,6 +92,8 @@ MmdZipBundle extractMmdZip(Uint8List zipBytes) {
       pmxEntries.add(ZipModelEntry(path: normPath, bytes: bytes));
     } else if (lower.endsWith('.vmd')) {
       vmdEntries.add(ZipModelEntry(path: normPath, bytes: bytes));
+    } else if (isAudioFileName(lower)) {
+      audioEntries.add(ZipModelEntry(path: normPath, bytes: bytes));
     } else {
       filesByPath[normPath] = bytes;
     }
@@ -71,6 +102,7 @@ MmdZipBundle extractMmdZip(Uint8List zipBytes) {
   return MmdZipBundle(
     pmxEntries: pmxEntries,
     vmdEntries: vmdEntries,
+    audioEntries: audioEntries,
     filesByPath: filesByPath,
   );
 }

@@ -18,12 +18,30 @@ enum MmdLoopMode {
   final String label;
 }
 
+/// An audio file paired with an [MmdSequenceItem].
+class MmdAudioTrack {
+  MmdAudioTrack({
+    required this.name,
+    required this.bytes,
+    this.mimeType,
+    this.offsetMs = 0,
+  });
+
+  final String name;
+  final Uint8List bytes;
+  final String? mimeType;
+
+  /// Sync offset in milliseconds: `audioPositionMs = frameTimeMs + offsetMs`.
+  int offsetMs;
+}
+
 /// A loaded VMD motion clip in the MMD sequence playlist.
 class MmdSequenceItem {
   MmdSequenceItem({
     required this.id,
     required this.name,
     required this.vmd,
+    this.audio,
   }) : sampler = VmdSampler(vmd),
        maxFrame = _computeMaxFrame(vmd);
 
@@ -32,6 +50,7 @@ class MmdSequenceItem {
   final VmdModel vmd;
   final VmdSampler sampler;
   final int maxFrame;
+  MmdAudioTrack? audio;
 
   bool get hasBones => vmd.boneFrames.isNotEmpty;
   bool get hasMorphs => vmd.morphFrames.isNotEmpty;

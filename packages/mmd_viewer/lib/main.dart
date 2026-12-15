@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:dart_mmd_parser/dart_mmd_parser.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -83,6 +85,13 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   bool _showInspector = true;
   bool _isLoading = false;
 
+  AudioPlayer? _audioPlayer;
+  StreamSubscription<Duration>? _audioPositionSub;
+  Duration? _lastAudioPosition;
+  double _volume = 1.0;
+  bool _isMuted = false;
+  String? _loadedAudioKey;
+
   MmdSequenceItem? get _activeItem =>
       (_activeSequenceIndex >= 0 && _activeSequenceIndex < _sequence.length)
       ? _sequence[_activeSequenceIndex]
@@ -91,8 +100,28 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   @override
   void initState() {
     super.initState();
+    _initAudio();
     _initScene();
     _tryLoadExampleModel();
+  }
+
+  void _initAudio() {
+    try {
+      final player = AudioPlayer();
+      _audioPlayer = player;
+      _audioPositionSub = player.onPositionChanged.listen((pos) {
+        _lastAudioPosition = pos;
+      });
+    } catch (_) {
+      // Headless widget tests may not have audio platform channels.
+    }
+  }
+
+  @override
+  void dispose() {
+    _audioPositionSub?.cancel();
+    _audioPlayer?.dispose();
+    super.dispose();
   }
 
   void _initScene() {
@@ -211,8 +240,8 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
   Future<void> _pickAnyMmdFiles() async {
     const allGroup = XTypeGroup(
-      label: 'All MMD Files (*.zip, *.pmx, *.vmd)',
-      extensions: ['zip', 'pmx', 'vmd'],
+      label: 'All MMD Files (*.zip, *.pmx, *.vmd, audio)',
+      extensions: ['zip', 'pmx', 'vmd', ...kSupportedAudioExtensions],
     );
     const zipGroup = XTypeGroup(
       label: 'ZIP Model Bundles (*.zip)',
@@ -226,16 +255,23 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       label: 'VMD Motions & Camera (*.vmd)',
       extensions: ['vmd'],
     );
+    const audioGroup = XTypeGroup(
+      label: 'Audio Tracks (*.mp3, *.wav, *.ogg, *.m4a)',
+      extensions: kSupportedAudioExtensions,
+    );
     final files = await openFiles(
-      acceptedTypeGroups: [allGroup, zipGroup, pmxGroup, vmdGroup],
+      acceptedTypeGroups: [allGroup, zipGroup, pmxGroup, vmdGroup, audioGroup],
     );
     if (files.isEmpty) return;
 
     final vmds = <XFile>[];
+    final audios = <XFile>[];
     for (final f in files) {
       final lower = f.name.toLowerCase();
       if (lower.endsWith('.vmd')) {
         vmds.add(f);
+      } else if (isAudioFileName(lower)) {
+        audios.add(f);
       } else {
         await _handlePickedFile(f);
       }
@@ -243,6 +279,44 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     if (vmds.isNotEmpty) {
       await _loadVmdFiles(vmds);
     }
+    if (audios.isNotEmpty) {
+      await _attachPickedAudio(audios.first);
+    }
+  }
+
+  Future<void> _attachPickedAudio(XFile file, {int? targetIndex}) async {
+    final idx = targetIndex ?? _activeSequenceIndex;
+    if (idx < 0 || idx >= _sequence.length) {
+      _showMessage('Load a VMD motion first to attach ${file.name}', isError: true);
+      return;
+    }
+    final bytes = await file.readAsBytes();
+    final track = MmdAudioTrack(
+      name: file.name,
+      bytes: bytes,
+      mimeType: mimeTypeForAudioFile(file.name),
+    );
+    if (!mounted) return;
+    setState(() {
+      _sequence[idx].audio = track;
+      if (idx == _activeSequenceIndex) {
+        _loadedAudioKey = null;
+      }
+    });
+    if (idx == _activeSequenceIndex) {
+      await _prepareActiveAudio(autoPlay: _isPlaying);
+    }
+    _showMessage('Attached audio "${file.name}" to ${_sequence[idx].name}');
+  }
+
+  Future<void> _pickAudioForItem(int index) async {
+    const audioGroup = XTypeGroup(
+      label: 'Audio Tracks (*.mp3, *.wav, *.ogg, *.m4a, *.aac, *.flac)',
+      extensions: kSupportedAudioExtensions,
+    );
+    final file = await openFile(acceptedTypeGroups: [audioGroup]);
+    if (file == null) return;
+    await _attachPickedAudio(file, targetIndex: index);
   }
 
   Future<void> _handlePickedFile(XFile file) async {
@@ -288,9 +362,15 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       if (bundle.vmdEntries.isNotEmpty) {
         var added = 0;
         for (final vmdEntry in bundle.vmdEntries) {
+          final pairedAudio = _findMatchingAudioInZip(
+            vmdEntry,
+            bundle.audioEntries,
+            totalVmds: bundle.vmdEntries.length,
+          );
           if (await _addVmdBytes(
             vmdEntry.bytes,
             name: vmdEntry.fileName,
+            audio: pairedAudio,
             silent: true,
           )) {
             added++;
@@ -366,9 +446,40 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     }
   }
 
+  MmdAudioTrack? _findMatchingAudioInZip(
+    ZipModelEntry vmdEntry,
+    List<ZipModelEntry> audioEntries, {
+    required int totalVmds,
+  }) {
+    if (audioEntries.isEmpty) return null;
+    String stem(String name) {
+      final dot = name.lastIndexOf('.');
+      return (dot < 0 ? name : name.substring(0, dot)).toLowerCase();
+    }
+
+    final vmdStem = stem(vmdEntry.fileName);
+    ZipModelEntry? match;
+    for (final a in audioEntries) {
+      if (stem(a.fileName) == vmdStem) {
+        match = a;
+        break;
+      }
+    }
+    match ??= (totalVmds == 1 && audioEntries.length == 1)
+        ? audioEntries.first
+        : null;
+    if (match == null) return null;
+    return MmdAudioTrack(
+      name: match.fileName,
+      bytes: match.bytes,
+      mimeType: mimeTypeForAudioFile(match.fileName),
+    );
+  }
+
   Future<bool> _addVmdBytes(
     Uint8List bytes, {
     required String name,
+    MmdAudioTrack? audio,
     bool silent = false,
   }) async {
     try {
@@ -377,11 +488,13 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         id: 'seq_${_nextSequenceId++}',
         name: name,
         vmd: vmd,
+        audio: audio,
       );
       if (!mounted) return false;
+      final wasEmpty = _activeSequenceIndex < 0;
       setState(() {
         _sequence.add(item);
-        if (_activeSequenceIndex < 0) {
+        if (wasEmpty) {
           _activeSequenceIndex = 0;
           _currentFrame = 0.0;
           if (item.hasCamera) {
@@ -390,6 +503,9 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         }
         _poseDirty = true;
       });
+      if (wasEmpty && item.audio != null) {
+        await _prepareActiveAudio(autoPlay: _isPlaying);
+      }
       if (!silent) {
         _showMessage('Added VMD: $name');
       }
@@ -466,7 +582,19 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
     final item = _activeItem;
     if (item != null && _isPlaying) {
-      final nextFrame = _currentFrame + deltaSeconds * kMmdFps * _speed;
+      var nextFrame = _currentFrame + deltaSeconds * kMmdFps * _speed;
+
+      // Keep motion synced to the audio clock when an audio track is playing.
+      final audio = item.audio;
+      final audioPos = _lastAudioPosition;
+      if (audio != null && audioPos != null) {
+        final audioFrame =
+            ((audioPos.inMilliseconds - audio.offsetMs) / 1000.0) * kMmdFps;
+        if (audioFrame >= 0 && (audioFrame - nextFrame).abs() > 5.0) {
+          nextFrame = audioFrame;
+        }
+      }
+
       if (item.maxFrame <= 0) {
         _advanceAfterTrackEnd();
       } else if (nextFrame >= item.maxFrame) {
@@ -489,10 +617,12 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     switch (_loopMode) {
       case MmdLoopMode.single:
         final maxF = _activeItem?.maxFrame ?? 0;
+        final target = maxF > 0 ? (overflow % maxF) : 0.0;
         setState(() {
-          _currentFrame = maxF > 0 ? (overflow % maxF) : 0.0;
+          _currentFrame = target;
           _poseDirty = true;
         });
+        _seekAudioToFrame(target);
       case MmdLoopMode.sequence:
         if (_sequence.isEmpty) return;
         final nextIdx = (_activeSequenceIndex + 1) % _sequence.length;
@@ -502,6 +632,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
           _setFollowVmdCamera(_sequence[nextIdx].hasCamera);
           _poseDirty = true;
         });
+        _prepareActiveAudio(autoPlay: true);
       case MmdLoopMode.off:
         if (_activeSequenceIndex + 1 < _sequence.length) {
           setState(() {
@@ -510,12 +641,14 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
             _setFollowVmdCamera(_sequence[_activeSequenceIndex].hasCamera);
             _poseDirty = true;
           });
+          _prepareActiveAudio(autoPlay: true);
         } else {
           setState(() {
             _isPlaying = false;
             _currentFrame = (_activeItem?.maxFrame ?? 0).toDouble();
             _poseDirty = true;
           });
+          _audioPlayer?.pause();
         }
     }
   }
@@ -540,6 +673,55 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     }
   }
 
+  Duration _audioDurationForFrame(double frame, MmdAudioTrack audio) {
+    final ms = ((frame / kMmdFps) * 1000.0).round() + audio.offsetMs;
+    return Duration(milliseconds: math.max(0, ms));
+  }
+
+  Future<void> _prepareActiveAudio({required bool autoPlay}) async {
+    final player = _audioPlayer;
+    final item = _activeItem;
+    if (player == null) return;
+    if (item == null || item.audio == null) {
+      _loadedAudioKey = null;
+      _lastAudioPosition = null;
+      await player.stop();
+      return;
+    }
+
+    final audio = item.audio!;
+    final key = '${item.id}:${audio.name}';
+    try {
+      if (_loadedAudioKey != key) {
+        _loadedAudioKey = key;
+        _lastAudioPosition = null;
+        await player.setSource(
+          BytesSource(audio.bytes, mimeType: audio.mimeType),
+        );
+      }
+      await player.setVolume(_isMuted ? 0.0 : _volume);
+      await player.setPlaybackRate(_speed);
+      final targetPos = _audioDurationForFrame(_currentFrame, audio);
+      await player.seek(targetPos);
+      if (autoPlay) {
+        await player.resume();
+      } else {
+        await player.pause();
+      }
+    } catch (_) {
+      // Ignore transient web/audio decode errors.
+    }
+  }
+
+  Future<void> _seekAudioToFrame(double frame) async {
+    final player = _audioPlayer;
+    final audio = _activeItem?.audio;
+    if (player == null || audio == null) return;
+    try {
+      await player.seek(_audioDurationForFrame(frame, audio));
+    } catch (_) {}
+  }
+
   void _selectSequenceItem(int index) {
     if (index < 0 || index >= _sequence.length) return;
     final selected = _sequence[index];
@@ -553,6 +735,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       }
       _poseDirty = true;
     });
+    _prepareActiveAudio(autoPlay: _isPlaying);
   }
 
   void _moveSequenceItem(int oldIndex, int newIndex) {
@@ -582,6 +765,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       }
       _poseDirty = true;
     });
+    _prepareActiveAudio(autoPlay: _isPlaying);
   }
 
   void _clearSequence() {
@@ -593,6 +777,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       _setFollowVmdCamera(false);
       _poseDirty = true;
     });
+    _prepareActiveAudio(autoPlay: false);
   }
 
   @override
@@ -610,6 +795,26 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       onUploadPmx: _pickPmxOrZipFile,
       onAddVmds: _pickVmdFiles,
       onSelectSequenceItem: _selectSequenceItem,
+      onAttachAudioToItem: _pickAudioForItem,
+      onRemoveAudioFromItem: (idx) {
+        if (idx < 0 || idx >= _sequence.length) return;
+        setState(() {
+          _sequence[idx].audio = null;
+          if (idx == _activeSequenceIndex) {
+            _loadedAudioKey = null;
+          }
+        });
+        if (idx == _activeSequenceIndex) {
+          _prepareActiveAudio(autoPlay: false);
+        }
+      },
+      onAudioOffsetChanged: (idx, offsetMs) {
+        if (idx < 0 || idx >= _sequence.length) return;
+        setState(() => _sequence[idx].audio?.offsetMs = offsetMs);
+        if (idx == _activeSequenceIndex) {
+          _seekAudioToFrame(_currentFrame);
+        }
+      },
       onMoveSequenceItem: _moveSequenceItem,
       onRemoveSequenceItem: _removeSequenceItem,
       onClearSequence: _clearSequence,
@@ -726,6 +931,9 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
             maxFrame: active?.maxFrame ?? 0,
             speed: _speed,
             loopMode: _loopMode,
+            hasAudio: active?.audio != null,
+            isMuted: _isMuted,
+            volume: _volume,
             hasPreviousTrack: _activeSequenceIndex > 0,
             hasNextTrack:
                 _activeSequenceIndex >= 0 &&
@@ -733,15 +941,17 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
             activeTrackName: active?.name,
             onTogglePlay: () {
               if (active == null) return;
+              final willPlay = !_isPlaying;
               setState(() {
-                if (!_isPlaying &&
+                if (willPlay &&
                     active.maxFrame > 0 &&
                     _currentFrame >= active.maxFrame) {
                   _currentFrame = 0.0;
                 }
-                _isPlaying = !_isPlaying;
+                _isPlaying = willPlay;
                 _poseDirty = true;
               });
+              _prepareActiveAudio(autoPlay: willPlay);
             },
             onStop: () {
               setState(() {
@@ -749,28 +959,48 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
                 _currentFrame = 0.0;
                 _poseDirty = true;
               });
+              _audioPlayer?.pause();
+              _seekAudioToFrame(0.0);
             },
             onStepFrame: (delta) {
               if (active == null) return;
               final maxF = active.maxFrame.toDouble();
+              final target = (_currentFrame + delta).clamp(0.0, maxF);
               setState(() {
                 _isPlaying = false;
-                _currentFrame = (_currentFrame + delta).clamp(0.0, maxF);
+                _currentFrame = target;
                 _poseDirty = true;
               });
+              _audioPlayer?.pause();
+              _seekAudioToFrame(target);
             },
             onSeek: (frame) {
               setState(() {
                 _currentFrame = frame;
                 _poseDirty = true;
               });
+              _seekAudioToFrame(frame);
             },
-            onSpeedChanged: (s) => setState(() => _speed = s),
+            onSpeedChanged: (s) {
+              setState(() => _speed = s);
+              _audioPlayer?.setPlaybackRate(s);
+            },
             onCycleLoopMode: () {
               const modes = MmdLoopMode.values;
               setState(() {
                 _loopMode = modes[(_loopMode.index + 1) % modes.length];
               });
+            },
+            onToggleMute: () {
+              setState(() => _isMuted = !_isMuted);
+              _audioPlayer?.setVolume(_isMuted ? 0.0 : _volume);
+            },
+            onVolumeChanged: (v) {
+              setState(() {
+                _volume = v;
+                _isMuted = v == 0.0;
+              });
+              _audioPlayer?.setVolume(_isMuted ? 0.0 : _volume);
             },
             onPreviousTrack: () =>
                 _selectSequenceItem(_activeSequenceIndex - 1),
