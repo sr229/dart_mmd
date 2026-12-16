@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:dart_mmd_parser/dart_mmd_parser.dart';
-import 'package:thermion_flutter/thermion_flutter.dart' as thermion;
+import 'package:flutter_scene/scene.dart';
 import 'package:vector_math/vector_math.dart';
 
 /// A decoded PMX texture in straight RGBA8 format together with its alpha
@@ -23,13 +23,15 @@ class ResolvedPmxTexture {
   final bool hasPartialAlpha;
 }
 
-/// Compacted per-material submesh backed by a Thermion/Filament renderable
-/// asset with directly writable vertex buffers for skinning and morphs.
+/// Compacted per-material submesh backed by a [Mesh] whose geometry keeps a
+/// CPU-side copy so skinning and morph evaluation can upload deformed
+/// attributes every frame.
 class PmxSubmesh {
   PmxSubmesh({
     required this.materialIndex,
-    required this.asset,
-    required this.vertexBuffer,
+    required this.node,
+    required this.mesh,
+    required this.geometry,
     required this.material,
     required this.baseDiffuse,
     required this.baseAlphaMode,
@@ -42,36 +44,28 @@ class PmxSubmesh {
     required this.bindNormals,
     required this.bindTexCoords,
     required bool initiallyVisible,
-  }) : positions = Float32List.fromList(bindPositions),
-       normals = Float32List.fromList(bindNormals),
-       tangentQuats = Float32List((bindNormals.length ~/ 3) * 4),
-       texCoords = Float32List.fromList(bindTexCoords),
-       _visible = initiallyVisible {
-    packNormalsToTangentQuats(bindNormals, tangentQuats);
-  }
+  }) : _visible = initiallyVisible;
 
   final int materialIndex;
-  final thermion.ThermionAsset asset;
-  final thermion.VertexBuffer? vertexBuffer;
-  thermion.UbershaderMaterialInstance material;
+  final Node node;
+  final Mesh mesh;
+  final MeshGeometry geometry;
+  final PhysicallyBasedMaterial material;
   final Vector4 baseDiffuse;
-  thermion.AlphaMode baseAlphaMode;
+  AlphaMode baseAlphaMode;
   final bool doubleSided;
   final bool hasTexture;
   final bool hasTextureAlpha;
-  final thermion.Texture? texture;
+  final Texture2D? texture;
 
   /// Maps local vertex index `0..vertexCount-1` -> global [PmxModel.vertices] index.
   final Int32List vertexIndices;
   final Float32List bindPositions;
   final Float32List bindNormals;
   final Float32List bindTexCoords;
-  final Float32List positions;
-  final Float32List normals;
-  final Float32List tangentQuats;
-  final Float32List texCoords;
 
-  /// Tracks whether [texCoords] currently deviates from [bindTexCoords].
+  /// Tracks whether [bindTexCoords] has been superseded by morphed UVs, so
+  /// [resetToBindPose] knows whether the UV buffer needs restoring.
   bool uvDirty = false;
   bool _visible;
   double _lastR = double.nan;
@@ -81,56 +75,36 @@ class PmxSubmesh {
 
   bool get visible => _visible;
 
-  /// Uploads deformed vertex positions to buffer 0 (POSITION).
-  Future<void> uploadPositions(Float32List pos) async {
-    final vb = vertexBuffer;
-    if (vb == null || !vb.supportsSetBufferAt) return;
-    await vb.setBufferAt(0, pos);
+  /// Uploads deformed vertex positions. The geometry copies the array, so the
+  /// caller may reuse its buffer.
+  void uploadPositions(Float32List pos) {
+    geometry.updatePositions(pos);
   }
 
-  /// Uploads pre-packed Filament tangent-space quaternions to buffer 1 (TANGENTS).
-  Future<void> uploadTangentQuats(Float32List quats) async {
-    final vb = vertexBuffer;
-    if (vb == null || !vb.supportsSetBufferAt) return;
-    await vb.setBufferAt(1, quats);
+  /// Uploads deformed vertex normals.
+  void uploadNormals(Float32List norm) {
+    geometry.updateNormals(norm);
   }
 
-  /// Encodes deformed vertex normals as Filament tangent-space quaternions and
-  /// uploads them to buffer 1 (TANGENTS).
-  Future<void> uploadNormals(Float32List norm) async {
-    final vb = vertexBuffer;
-    if (vb == null || !vb.supportsSetBufferAt) return;
-    packNormalsToTangentQuats(norm, tangentQuats);
-    await vb.setBufferAt(1, tangentQuats);
+  /// Uploads morphed UV0 coordinates.
+  void uploadTexCoords(Float32List uv) {
+    geometry.updateTexCoords(uv);
+    uvDirty = true;
   }
 
-  /// Uploads morphed UV0 coordinates to buffer 2 (UV0).
-  Future<void> uploadTexCoords(Float32List uv) async {
-    final vb = vertexBuffer;
-    if (vb == null || !vb.supportsSetBufferAt) return;
-    await vb.setBufferAt(2, uv);
-  }
-
-  /// Shows or hides this submesh using Filament's visibility layer mask.
-  Future<void> setVisible(thermion.ThermionViewer viewer, bool visible) async {
+  /// Shows or hides every primitive of this submesh.
+  void setVisible(bool visible) {
     if (_visible == visible) return;
     _visible = visible;
-    await viewer.app.renderableManager.setLayerMask(
-      asset.entity,
-      0xFF,
-      visible ? 1 : 0,
-    );
+    for (final primitive in mesh.primitives) {
+      primitive.visible = visible;
+    }
   }
 
-  /// Updates the material base color factor and visibility from a material morph.
-  /// Skips all FFI calls when the color has not changed since the last upload.
-  Future<void> applyMaterialColor(
-    thermion.ThermionViewer viewer,
-    double r,
-    double g,
-    double b,
-    double a,
-  ) async {
+  /// Updates the material base color factor and visibility from a material
+  /// morph. Skips all work when the color has not changed since the last
+  /// upload.
+  void applyMaterialColor(double r, double g, double b, double a) {
     if ((r - _lastR).abs() < 1e-4 &&
         (g - _lastG).abs() < 1e-4 &&
         (b - _lastB).abs() < 1e-4 &&
@@ -141,27 +115,25 @@ class PmxSubmesh {
     _lastG = g;
     _lastB = b;
     _lastA = a;
-    await material.setBaseColorFactor(r, g, b, a);
+    material.baseColorFactor = Vector4(r, g, b, a);
     // Scale emissive ambient floor with diffuse and alpha so shadowed areas
     // stay softly lit (MMD-style) while faded overlays do not glow.
     const amb = PmxSceneConverter.mmdAmbientStrength;
-    await material.setEmissiveFactor(r * amb * a, g * amb * a, b * amb * a, 0.0);
-    await setVisible(viewer, a > 0.001);
+    material.emissiveFactor = Vector4(r * amb * a, g * amb * a, b * amb * a, 0.0);
+    setVisible(a > 0.001);
   }
 
   /// Restores bind-pose geometry, UVs, and material color.
-  Future<void> resetToBindPose(thermion.ThermionViewer viewer) async {
-    positions.setAll(0, bindPositions);
-    normals.setAll(0, bindNormals);
-    await uploadPositions(positions);
-    await uploadNormals(normals);
+  void resetToBindPose() {
+    geometry.updatePositions(bindPositions);
+    geometry.updateNormals(bindNormals);
     if (uvDirty) {
-      texCoords.setAll(0, bindTexCoords);
-      await uploadTexCoords(texCoords);
+      geometry.updateTexCoords(bindTexCoords);
       uvDirty = false;
     }
-    await applyMaterialColor(
-      viewer,
+    // Force the material refresh even when the base color is unchanged.
+    _lastR = _lastG = _lastB = _lastA = double.nan;
+    applyMaterialColor(
       baseDiffuse.x,
       baseDiffuse.y,
       baseDiffuse.z,
@@ -169,124 +141,71 @@ class PmxSubmesh {
     );
   }
 
-  /// Packs unit vertex normals (`FLOAT3`) into Filament's tangent-space
-  /// quaternion attribute (`FLOAT4` `(x, y, z, w)` where `q * (0, 0, 1) * q^-1 = N`).
-  static void packNormalsToTangentQuats(
-    Float32List normals,
-    Float32List outQuats,
-  ) {
-    final count = normals.length ~/ 3;
-    for (var i = 0; i < count; i++) {
-      final nOff = i * 3;
-      final qOff = i * 4;
-      var nx = normals[nOff];
-      var ny = normals[nOff + 1];
-      var nz = normals[nOff + 2];
-      final nLenSq = nx * nx + ny * ny + nz * nz;
-      if (nLenSq > 1e-12) {
-        final invN = 1.0 / math.sqrt(nLenSq);
-        nx *= invN;
-        ny *= invN;
-        nz *= invN;
-      } else {
-        nx = 0.0;
-        ny = 0.0;
-        nz = 1.0;
-      }
-
-      if (nz >= -0.9999) {
-        final qx = -ny;
-        final qy = nx;
-        final qw = 1.0 + nz;
-        final invQ = 1.0 / math.sqrt(qx * qx + qy * qy + qw * qw);
-        outQuats[qOff] = qx * invQ;
-        outQuats[qOff + 1] = qy * invQ;
-        outQuats[qOff + 2] = 0.0;
-        outQuats[qOff + 3] = qw * invQ;
-      } else {
-        // 180-degree rotation around X maps (0, 0, 1) to (0, 0, -1).
-        outQuats[qOff] = 1.0;
-        outQuats[qOff + 1] = 0.0;
-        outQuats[qOff + 2] = 0.0;
-        outQuats[qOff + 3] = 0.0;
-      }
-    }
+  /// Toggles texture-alpha cutout at runtime. Blend materials keep blending;
+  /// everything else falls back to opaque unless [enabled] and the texture
+  /// actually uses alpha.
+  void setUseTextureAlpha(bool enabled) {
+    final mode = baseDiffuse.w < 0.999
+        ? AlphaMode.blend
+        : (enabled && hasTexture && hasTextureAlpha
+              ? AlphaMode.mask
+              : AlphaMode.opaque);
+    if (material.alphaMode == mode) return;
+    material.alphaMode = mode;
+    baseAlphaMode = mode;
   }
 }
 
-/// Result of converting a [PmxModel] into Thermion/Filament resources.
+/// Result of converting a [PmxModel] into flutter_scene resources.
 class PmxSceneResult {
   const PmxSceneResult({
     required this.submeshes,
     required this.bounds,
-    required this.sampler,
     required this.textures,
   });
 
   final List<PmxSubmesh> submeshes;
   final Aabb3 bounds;
-  final thermion.TextureSampler sampler;
-  final List<thermion.Texture> textures;
+  final List<Texture2D> textures;
 
-  /// Releases all Filament assets, material instances, textures, and samplers.
-  Future<void> dispose(thermion.ThermionViewer viewer) async {
+  /// Detaches all model nodes from the scene graph.
+  void detach() {
     for (final s in submeshes) {
-      try {
-        await viewer.destroyAsset(s.asset);
-      } catch (_) {}
-      try {
-        await s.material.materialInstance.destroy();
-      } catch (_) {}
+      final node = s.node;
+      final parent = node.parent;
+      if (parent != null) parent.remove(node);
     }
-    for (final t in textures) {
-      try {
-        await t.destroy();
-      } catch (_) {}
-    }
-    try {
-      await sampler.dispose();
-    } catch (_) {}
   }
 }
 
-/// Converts parser output to Thermion/Filament resources.
+/// Converts parser output to flutter_scene resources.
 ///
-/// Compacts each material into its own [PmxSubmesh] with directly writable
-/// Filament vertex buffers so CPU skinning and morph evaluation only upload
-/// vertices belonging to each material.
+/// Compacts each material into its own [PmxSubmesh] with updatable geometry
+/// so CPU skinning and morph evaluation only upload vertices belonging to
+/// each material.
 class PmxSceneConverter {
-  const PmxSceneConverter({
-    this.resolveTexture,
-    this.useTextureAlpha = false,
-  });
+  const PmxSceneConverter({this.resolveTexture, this.useTextureAlpha = false});
 
   /// Loads a texture by its PMX-relative path, or returns null when
   /// unavailable.
   final Future<ResolvedPmxTexture?> Function(String path)? resolveTexture;
 
-  /// When true, applies alpha-cutout ([thermion.AlphaMode.MASK]) to textured
-  /// materials even when `material.diffuse.w == 1.0`. Off by default because
-  /// many PMX models (e.g. game rips) pack non-opacity masks into the texture
-  /// alpha channel and expect opaque depth-writing draws.
+  /// When true, applies alpha-cutout ([AlphaMode.mask]) to textured materials
+  /// even when `material.diffuse.w == 1.0`. Off by default because many PMX
+  /// models (e.g. game rips) pack non-opacity masks into the texture alpha
+  /// channel and expect opaque depth-writing draws.
   final bool useTextureAlpha;
 
-  /// Builds one compacted [PmxSubmesh] per material and uploads them into
-  /// [viewer].
-  Future<PmxSceneResult> toThermionScene(
-    PmxModel model,
-    thermion.ThermionViewer viewer,
-  ) async {
-    final app = viewer.app;
+  /// Builds one compacted [PmxSubmesh] per material and optionally attaches
+  /// the resulting nodes to [scene].
+  Future<PmxSceneResult> toFlutterScene(
+    PmxModel model, {
+    Scene? scene,
+  }) async {
     final submeshes = <PmxSubmesh>[];
     final bounds = _computeBounds(model.vertices);
-    final sampler = await app.createTextureSampler(
-      minFilter: thermion.TextureMinFilter.LINEAR,
-      magFilter: thermion.TextureMagFilter.LINEAR,
-      wrapS: thermion.TextureWrapMode.REPEAT,
-      wrapT: thermion.TextureWrapMode.REPEAT,
-    );
-    final uploadedTextures = <int, ({thermion.Texture tex, bool hasAlpha})>{};
-    final ownedTextures = <thermion.Texture>[];
+    final ownedTextures = <int, ({Texture2D tex, bool hasAlpha})>{};
+    final textures = <Texture2D>[];
     var faceCursor = 0;
 
     for (var matIdx = 0; matIdx < model.materials.length; matIdx++) {
@@ -301,68 +220,68 @@ class PmxSceneConverter {
       final data = compactSubmeshData(model.vertices, tris);
       if (data.indices.isEmpty || data.positions.isEmpty) continue;
 
-      final uploadedTex = await _resolveAndUploadTexture(
-        model,
-        material,
-        app,
-        uploadedTextures,
-        ownedTextures,
-      );
+      final uploadedTex = await _resolveTexture(model, material, ownedTextures);
+      if (uploadedTex != null) textures.add(uploadedTex.tex);
 
       final d = material.diffuse;
+      final diffuse = Vector4(d.x, d.y, d.z, d.w);
       final doubleSided = (material.flags & 0x01) != 0;
       final alphaMode = _chooseAlphaMode(
         diffuseAlpha: d.w,
         hasTextureAlpha: uploadedTex?.hasAlpha ?? false,
       );
 
-      final ubershader = await _createMaterialInstance(
-        app: app,
-        sampler: sampler,
-        diffuse: Vector4(d.x, d.y, d.z, d.w),
-        doubleSided: doubleSided,
-        alphaMode: alphaMode,
-        texture: uploadedTex?.tex,
+      // MeshGeometry copies the attribute arrays into its own CPU buffers,
+      // so `data.*` doubles safely as the bind-pose references.
+      final geometry = MeshGeometry.fromArrays(
+        positions: data.positions,
+        normals: data.normals,
+        texCoords: data.texCoords,
+        indices: data.indices,
+        storage: GeometryStorage.updatable,
       );
 
-      final geometry = thermion.Geometry(
-        Float32List.fromList(data.positions),
-        data.indices,
-        normals: Float32List.fromList(data.normals),
-        uvs: Float32List.fromList(data.texCoords),
-        indexType: data.vertexIndices.length > 65535
-            ? thermion.IndexType.UINT
-            : thermion.IndexType.USHORT,
-      );
+      final tex = uploadedTex?.tex;
+      final pbr = PhysicallyBasedMaterial(baseColorTexture: tex);
+      pbr.baseColorFactor = diffuse;
+      // MMD models are toon-shaded diffuse surfaces, not metals.
+      pbr.metallicFactor = 0.0;
+      pbr.roughnessFactor = 1.0;
+      pbr.doubleSided = doubleSided;
+      pbr.alphaMode = alphaMode;
+      pbr.alphaCutoff = 0.5;
+      if (tex != null) {
+        // Unlit areas keep a soft tinted glow so shadowed regions match
+        // MMD's bright aesthetic instead of crushing to black.
+        pbr.emissiveFactor = Vector4(
+          diffuse.x * mmdAmbientStrength * diffuse.w,
+          diffuse.y * mmdAmbientStrength * diffuse.w,
+          diffuse.z * mmdAmbientStrength * diffuse.w,
+          0.0,
+        );
+        pbr.emissiveTexture = tex;
+      }
 
-      final asset = await viewer.createGeometry(
-        geometry,
-        materialInstances: [ubershader.materialInstance],
-      );
-
-      // Disable frustum culling so animated bones/physics never clip out of the
-      // bind-pose bounding box.
-      await app.renderableManager.setCulling(asset.entity, false);
+      final mesh = Mesh(geometry, pbr);
+      final node = Node(name: material.name, mesh: mesh);
 
       // Hide materials whose bind-pose alpha is 0 (often morph-controlled
       // overlays such as blush, tears, or alternate outfit parts).
       final initiallyVisible = d.w > 0.001;
-      if (!initiallyVisible) {
-        await app.renderableManager.setLayerMask(asset.entity, 0xFF, 0);
-      }
 
       submeshes.add(
         PmxSubmesh(
           materialIndex: matIdx,
-          asset: asset,
-          vertexBuffer: asset.getVertexBuffer(),
-          material: ubershader,
-          baseDiffuse: Vector4(d.x, d.y, d.z, d.w),
+          node: node,
+          mesh: mesh,
+          geometry: geometry,
+          material: pbr,
+          baseDiffuse: diffuse,
           baseAlphaMode: alphaMode,
           doubleSided: doubleSided,
           hasTexture: uploadedTex != null,
           hasTextureAlpha: uploadedTex?.hasAlpha ?? false,
-          texture: uploadedTex?.tex,
+          texture: tex,
           vertexIndices: data.vertexIndices,
           bindPositions: data.positions,
           bindNormals: data.normals,
@@ -372,59 +291,33 @@ class PmxSceneConverter {
       );
     }
 
-    return PmxSceneResult(
-      submeshes: submeshes,
-      bounds: bounds,
-      sampler: sampler,
-      textures: ownedTextures,
-    );
+    if (scene != null) {
+      for (final s in submeshes) {
+        scene.add(s.node);
+        if (!s.visible) s.setVisible(false);
+      }
+    }
+
+    return PmxSceneResult(submeshes: submeshes, bounds: bounds, textures: textures);
   }
 
-  /// Rebuilds a submesh's material instance with a new [alphaMode] (for
-  /// toggling texture alpha cutout at runtime).
-  static Future<void> swapSubmeshAlphaMode({
-    required thermion.ThermionViewer viewer,
-    required thermion.TextureSampler sampler,
-    required PmxSubmesh submesh,
-    required thermion.AlphaMode alphaMode,
-  }) async {
-    if (submesh.baseAlphaMode == alphaMode) return;
-    final oldMat = submesh.material;
-    final newMat = await _createMaterialInstance(
-      app: viewer.app,
-      sampler: sampler,
-      diffuse: submesh.baseDiffuse,
-      doubleSided: submesh.doubleSided,
-      alphaMode: alphaMode,
-      texture: submesh.texture,
-    );
-    await submesh.asset.setMaterialInstanceAt(newMat.materialInstance);
-    submesh.material = newMat;
-    submesh.baseAlphaMode = alphaMode;
-    try {
-      await oldMat.materialInstance.destroy();
-    } catch (_) {}
-  }
-
-  thermion.AlphaMode _chooseAlphaMode({
+  AlphaMode _chooseAlphaMode({
     required double diffuseAlpha,
     required bool hasTextureAlpha,
   }) {
     if (diffuseAlpha < 0.999) {
-      return thermion.AlphaMode.BLEND;
+      return AlphaMode.blend;
     }
     if (useTextureAlpha && hasTextureAlpha) {
-      return thermion.AlphaMode.MASK;
+      return AlphaMode.mask;
     }
-    return thermion.AlphaMode.OPAQUE;
+    return AlphaMode.opaque;
   }
 
-  Future<({thermion.Texture tex, bool hasAlpha})?> _resolveAndUploadTexture(
+  Future<({Texture2D tex, bool hasAlpha})?> _resolveTexture(
     PmxModel model,
     PmxMaterial material,
-    thermion.FilamentApp app,
-    Map<int, ({thermion.Texture tex, bool hasAlpha})> cache,
-    List<thermion.Texture> ownedTextures,
+    Map<int, ({Texture2D tex, bool hasAlpha})> cache,
   ) async {
     final texIndex = material.textureIndex;
     if (resolveTexture == null ||
@@ -438,67 +331,19 @@ class PmxSceneConverter {
     final resolved = await resolveTexture!(model.textures[texIndex]);
     if (resolved == null) return null;
 
-    final tex = await app.createTexture(
-      resolved.width,
-      resolved.height,
-      levels: 1,
-      flags: const {
-        thermion.TextureUsage.TEXTURE_USAGE_SAMPLEABLE,
-        thermion.TextureUsage.TEXTURE_USAGE_UPLOADABLE,
-      },
-      textureFormat: thermion.TextureFormat.SRGB8_A8,
-    );
-    await tex.setImage(
-      0,
+    final tex = Texture2D.fromPixels(
       resolved.pixels,
       resolved.width,
       resolved.height,
-      thermion.PixelDataFormat.RGBA,
-      thermion.PixelDataType.UBYTE,
     );
     final entry = (tex: tex, hasAlpha: resolved.hasAlpha);
     cache[texIndex] = entry;
-    ownedTextures.add(tex);
     return entry;
   }
 
   /// Ambient/emissive floor applied to PMX materials so shadowed regions match
   /// MMD's bright toon aesthetic instead of crushing to pitch black under PBR.
   static const double mmdAmbientStrength = 0.58;
-
-  static Future<thermion.UbershaderMaterialInstance> _createMaterialInstance({
-    required thermion.FilamentApp app,
-    required thermion.TextureSampler sampler,
-    required Vector4 diffuse,
-    required bool doubleSided,
-    required thermion.AlphaMode alphaMode,
-    required thermion.Texture? texture,
-  }) async {
-    final hasTex = texture != null;
-    final mat = await app.createUbershaderMaterial(
-      doubleSided: doubleSided,
-      hasBaseColorTexture: hasTex,
-      baseColorUV: hasTex ? 0 : -1,
-      hasEmissiveTexture: hasTex,
-      emissiveUV: hasTex ? 0 : -1,
-      alphaMode: alphaMode,
-    );
-    await mat.setBaseColorFactor(diffuse.x, diffuse.y, diffuse.z, diffuse.w);
-    await mat.setEmissiveFactor(
-      diffuse.x * mmdAmbientStrength * diffuse.w,
-      diffuse.y * mmdAmbientStrength * diffuse.w,
-      diffuse.z * mmdAmbientStrength * diffuse.w,
-      0.0,
-    );
-    await mat.setMetallicFactor(0.0);
-    await mat.setRoughnessFactor(1.0);
-    await mat.setDoubleSided(doubleSided);
-    if (texture != null) {
-      await mat.setBaseColorTexture(texture, sampler);
-      await mat.setEmissiveTexture(texture, sampler);
-    }
-    return mat;
-  }
 
   /// Remaps [tris] into compact local vertex indices in first-appearance order.
   static ({Int32List sourceVertices, List<int> indices}) compactTriangles(
