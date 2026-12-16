@@ -1397,7 +1397,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
             builder: (context, _, __) => PlaybackBar(
               hasMotion: active != null || _cameraVmd != null,
               isPlaying: _isPlaying,
-              currentFrame: _currentFrame,
+              frameClock: _frameClock,
               maxFrame: _effectiveMaxFrame,
               speed: _speed,
               loopMode: _loopMode,

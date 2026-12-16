@@ -46,7 +46,13 @@ dependencies:
   # Native file pickers for .pmx / .vmd loading (desktop + web + mobile).
   file_selector: ^1.0.3
 
-  # Vector math for camera/bone transforms.
+  # --- Bone physics (see lib/mmd_physics_backend.dart) ---
+  # High-performance 3D physics engine powered by Rapier (Rust/WASM).
+  # Cross-platform: Android, iOS, macOS, Windows, Web (WASM backend).
+  # Replaces the removed just_physics_engine / Jolt pair; provides a single
+  # physics backend with behavioral parity to Three.js MMD physics (Ammo.js)
+  # through collider shapes (sphere/box/capsule) and body types (dynamic/kinematic/fixed).
+  rapier_physics: ^0.7.0
   vector_math: ^2.2.0
 
   # MMD physics backends are selected explicitly at runtime; PBD is a fallback.
@@ -103,3 +109,16 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/custom-fonts/#from-packages
+
+# just_physics_engine cannot be satisfied without these, and nothing in the app's
+# code can reconcile it:
+#
+#   * just_jolt 0.4.x and just_box_2d 0.2.x (both dependencies of
+#     just_physics_engine 2.2.x) require `hooks ^2.0.0`; thermion_flutter 0.x is
+#     pinned to `hooks ^1.0.0`.
+#   * The same two require `native_toolchain_c ^0.19.3`; thermion_dart 0.8.0
+#     requires `native_toolchain_c ^0.17.6`.
+#
+# `hooks: user_defines` above stops Jolt's native build from running, but it does
+# not remove the packages from the graph, so their version constraints still
+# apply — opting out of compiling is not opting out of resolving.
