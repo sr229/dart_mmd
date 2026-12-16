@@ -19,22 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: packages/mmd_viewer
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
-          cache: true
-      - run: flutter pub get
-      - run: flutter test
-
   build:
-    needs: test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,7 +30,12 @@ jobs:
         with:
           channel: 'stable'
           cache: true
+      - name: Install Linux native deps for Thermion test hook
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libc++-dev libc++abi-dev libdrm-dev libgbm-dev libegl-dev libgl-dev libgles2-mesa-dev libzstd-dev
       - run: flutter pub get
+      - run: flutter test
       - run: flutter build web --release --base-href /dart_mmd/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
