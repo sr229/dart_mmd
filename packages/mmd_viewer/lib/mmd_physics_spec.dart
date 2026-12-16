@@ -270,7 +270,7 @@ final class MmdPhysicsSpec {
           capsuleAxis: axis,
           // A 0 mass means "derive from volume", which both engines do
           // themselves when handed 0.
-          mass: rb.mass > 0 ? rb.mass : 0.0,
+          mass: rb.mass > 0 ? rb.mass : (extent.x * extent.y * extent.z).abs(),
           friction: rb.friction,
           restitution: rb.repulsion.clamp(0.0, 1.0),
           linearDamping: MmdBodySpec.dampingFromAttenuation(rb.moveAttenuation),
