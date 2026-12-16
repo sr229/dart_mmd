@@ -30,8 +30,15 @@ jobs:
         with:
           channel: 'stable'
           cache: true
+      - name: Install Linux native deps for Thermion test hook
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libc++-dev libc++abi-dev libdrm-dev libgbm-dev libegl-dev libgl-dev libzstd-dev
       - run: flutter pub get
       - run: flutter test
+        env:
+          CC: clang
+          CXX: clang++
       - run: flutter build web --release --base-href /dart_mmd/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
