@@ -1,5 +1,5 @@
 name: mmd_viewer
-description: "MMD (MikuMikuDance) demo viewer: renders PMX models and plays VMD motion via Thermion (Filament)."
+description: "MMD (MikuMikuDance) demo viewer for PMX models and VMD motion."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -39,7 +39,10 @@ dependencies:
   dart_mmd_parser:
     path: ../mmd_parser
 
-  # flutter_scene mainline renderer (Flutter GPU / Impeller).
+  # Flutter GPU scene renderer; Rapier is a separate backend dependency.
+  flutter_scene: ^0.24.6
+  flutter_scene_rapier: ^0.5.2
+  scene: ^0.4.2
   # Native file pickers for .pmx / .vmd loading (desktop + web + mobile).
   file_selector: ^1.0.3
 
@@ -52,13 +55,12 @@ dependencies:
   rapier_physics: ^0.7.0
   vector_math: ^2.2.0
 
-  # JointDesc types are not re-exported through flutter_scene/physics.dart.
+  # MMD physics backends are selected explicitly at runtime; PBD is a fallback.
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.6
   archive: ^4.7.1
   audioplayers: ^6.8.1
-  thermion_flutter: ^0.8.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

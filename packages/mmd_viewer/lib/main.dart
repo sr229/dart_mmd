@@ -10,9 +10,8 @@ import 'package:flutter/gestures.dart'
     show PointerScrollEvent, kMiddleMouseButton, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:thermion_flutter/thermion_flutter.dart' as thermion;
+import 'package:flutter_scene/scene.dart' as fscene;
 import 'package:vector_math/vector_math.dart' as vm;
-import 'package:vector_math/vector_math_64.dart' as vm64;
 
 import 'mmd_animator.dart';
 import 'mmd_bundle.dart';
@@ -57,19 +56,15 @@ class MmdViewerPage extends StatefulWidget {
 class _MmdViewerPageState extends State<MmdViewerPage> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  thermion.ThermionViewer? _viewer;
-  Future<void>? _viewerInitFuture;
-  thermion.UbershaderMaterialInstance? _floorMaterial;
-  thermion.ColorGrading? _colorGrading;
+  fscene.Scene? _scene;
+  fscene.PerspectiveCamera? _camera;
+  Future<void>? _sceneInitFuture;
   late final OrbitCameraController _orbitController;
   Timer? _loopTimer;
   final Stopwatch _clockWatch = Stopwatch();
   int _lastTickMicros = 0;
   int _lastClockUiMicros = 0;
-  double _viewportAspect = 16.0 / 9.0;
   bool _cameraDirty = true;
-  bool _cameraUpdateInFlight = false;
-  bool _uploadInFlight = false;
   double _lastScaleValue = 1.0;
   Offset? _lastSecondaryPanPos;
   String? _sceneError;
@@ -167,7 +162,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     );
     _initAudio();
     _initWorker();
-    _viewerInitFuture = _initThermion();
+    _sceneInitFuture = _initScene();
     _tryLoadExampleModel();
   }
 
@@ -203,130 +198,98 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     _audioPlayer?.dispose();
     _frameClock.dispose();
     _perfLine.dispose();
-    final viewer = _viewer;
+    final scene = _scene;
     final sceneResult = _sceneResult;
-    final floorMat = _floorMaterial;
-    final colorGrading = _colorGrading;
-    _viewer = null;
+    _scene = null;
+    _camera = null;
     _sceneResult = null;
-    _floorMaterial = null;
-    _colorGrading = null;
-    if (viewer != null) {
-      unawaited(_disposeViewer(viewer, sceneResult, floorMat, colorGrading));
+    if (sceneResult != null) {
+      sceneResult.detach();
     }
+    scene?.dispose();
     super.dispose();
   }
 
-  Future<void> _disposeViewer(
-    thermion.ThermionViewer viewer,
-    PmxSceneResult? sceneResult,
-    thermion.UbershaderMaterialInstance? floorMat,
-    thermion.ColorGrading? colorGrading,
-  ) async {
+  Future<void> _initScene() async {
     try {
-      await viewer.setRendering(false);
-    } catch (_) {}
-    if (colorGrading != null) {
-      try {
-        await viewer.view.setColorGrading(null);
-      } catch (_) {}
-      try {
-        await colorGrading.dispose();
-      } catch (_) {}
-    }
-    if (sceneResult != null) {
-      await sceneResult.dispose(viewer);
-    }
-    if (floorMat != null) {
-      try {
-        await floorMat.materialInstance.destroy();
-      } catch (_) {}
-    }
-    try {
-      await thermion.ThermionFlutterPlugin.instance.destroyTextureForView(
-        viewer.view,
-      );
-    } catch (_) {}
-    try {
-      await viewer.dispose();
-    } catch (_) {}
-    try {
-      await thermion.ThermionFlutterPlugin.instance.onViewerDisposed(
-        viewer.view,
-      );
-    } catch (_) {}
-  }
-
-  Future<void> _initThermion() async {
-    try {
-      final viewer = await thermion.ThermionFlutterPlugin.createViewer();
+      // Scene() eagerly touches the Flutter GPU context and fails fast when
+      // none is available (headless test runs), so keep construction inside
+      // try/catch and gate SceneView on a non-null _scene.
+      final scene = fscene.Scene();
       if (!mounted) {
-        await _disposeViewer(viewer, null, null, null);
+        scene.dispose();
         return;
       }
-
-      // Unlock framerate so Filament renders at the display's native vsync rate
-      // (60/120/144 Hz) on its own native render thread without blocking UI.
-      viewer.app.setTargetFramerate(0);
-      // Filament takes linear RGB; (0.008, 0.010, 0.014) matches dark #14171C.
-      await viewer.setBackgroundColor(0.008, 0.010, 0.014, 1.0);
-      await viewer.setPostProcessing(true);
-      await viewer.setAntiAliasing(false, true, false);
-      await viewer.setShadowsEnabled(false);
-
-      // Use Khronos PBR Neutral tone mapping so anime/toon colors stay
-      // faithful without ACES shadow crushing or hue shifts.
-      final cgBuilder = await viewer.view.createColorGradingBuilder();
-      final toneMapper = await thermion.ToneMapper.pbrNeutral(viewer.app);
-      final colorGrading = await cgBuilder.toneMapper(toneMapper).build();
-      await cgBuilder.dispose();
-      await toneMapper.dispose();
-      await viewer.view.setColorGrading(colorGrading);
-      _colorGrading = colorGrading;
 
       // Soft studio rig paired with the MMD emissive ambient floor so models
-      // keep gentle 3D form without pitch-black undersides.
-      await viewer.addDirectLight(
-        thermion.DirectLight.sun(
-          color: const thermion.LinearColor(1.0, 0.99, 0.98),
-          intensity: 55000.0,
-          castShadows: false,
-          direction: vm64.Vector3(-0.30, -0.45, 0.84)..normalize(),
-        ),
+      // keep gentle 3D form without pitch-black undersides. flutter_scene
+      // light intensities are unitless multipliers (default ~3.0), not lux.
+      scene.directionalLight = fscene.DirectionalLight(
+        direction: vm.Vector3(-0.30, -0.45, 0.84)..normalize(),
+        color: vm.Vector3(1.0, 0.99, 0.98),
+        intensity: 3.0,
       );
-      await viewer.addDirectLight(
-        thermion.DirectLight(
-          type: thermion.LightType.DIRECTIONAL,
-          color: const thermion.LinearColor(0.88, 0.92, 1.0),
-          intensity: 25000.0,
-          castShadows: false,
-          position: vm64.Vector3.zero(),
-          direction: vm64.Vector3(0.45, 0.25, 0.85)..normalize(),
-        ),
-      );
-      await viewer.addDirectLight(
-        thermion.DirectLight(
-          type: thermion.LightType.DIRECTIONAL,
-          color: const thermion.LinearColor(0.95, 0.95, 1.0),
-          intensity: 20000.0,
-          castShadows: false,
-          position: vm64.Vector3.zero(),
-          direction: vm64.Vector3(0.0, -0.40, -0.92)..normalize(),
-        ),
-      );
-
-      await _addReferenceFloor(viewer);
-      await _syncOrbitCamera(viewer);
-      await viewer.setRendering(true);
-
-      if (!mounted) {
-        await _disposeViewer(viewer, null, _floorMaterial, _colorGrading);
-        return;
+      void addFill(
+        String name,
+        vm.Vector3 direction,
+        vm.Vector3 color,
+        double intensity,
+      ) {
+        final node = fscene.Node(name: name);
+        // The node's rotation is identity, so the local aim direction is
+        // also the world-space travel direction.
+        node.addComponent(
+          fscene.DirectionalLightComponent.aimed(
+            fscene.DirectionalLight(
+              direction: direction..normalize(),
+              color: color,
+              intensity: intensity,
+            ),
+            direction,
+          ),
+        );
+        scene.add(node);
       }
+      addFill(
+        'fill',
+        vm.Vector3(0.45, 0.25, 0.85),
+        vm.Vector3(0.88, 0.92, 1.0),
+        1.2,
+      );
+      addFill(
+        'back',
+        vm.Vector3(0.0, -0.40, -0.92),
+        vm.Vector3(0.95, 0.95, 1.0),
+        0.9,
+      );
+
+      // Reference floor: 60x60 double-sided XZ quad at y = 0.
+      final floorMat = fscene.PhysicallyBasedMaterial()
+        ..baseColorFactor = vm.Vector4(0.14, 0.16, 0.19, 1.0)
+        ..metallicFactor = 0.0
+        ..roughnessFactor = 0.95
+        ..doubleSided = true;
+      scene.add(
+        fscene.Node(
+          name: 'reference-floor',
+          mesh: fscene.Mesh(
+            fscene.PlaneGeometry(width: 60.0, depth: 60.0),
+            floorMat,
+          ),
+        ),
+      );
+
+      final camera = fscene.PerspectiveCamera(
+        fovRadiansY: _fovDegrees * vm.degrees2Radians,
+        fovNear: 0.05,
+        fovFar: 500.0,
+      );
       setState(() {
-        _viewer = viewer;
+        _scene = scene;
+        _camera = camera;
         _sceneError = null;
       });
+      _syncOrbitCamera();
     } catch (e) {
       if (mounted) {
         setState(() => _sceneError = e.toString());
@@ -334,56 +297,11 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     }
   }
 
-  Future<void> _addReferenceFloor(thermion.ThermionViewer viewer) async {
-    const half = 30.0;
-    final floorGeom = thermion.Geometry(
-      Float32List.fromList([
-        -half, 0.0, -half,
-        half, 0.0, -half,
-        half, 0.0, half,
-        -half, 0.0, half,
-      ]),
-      const [0, 2, 1, 0, 3, 2],
-      normals: Float32List.fromList([
-        0.0, 1.0, 0.0,
-        0.0, 1.0, 0.0,
-        0.0, 1.0, 0.0,
-        0.0, 1.0, 0.0,
-      ]),
-      uvs: Float32List.fromList([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]),
-      indexType: thermion.IndexType.USHORT,
-    );
-    final floorMat = await viewer.app.createUbershaderMaterial(
-      doubleSided: true,
-      alphaMode: thermion.AlphaMode.OPAQUE,
-    );
-    await floorMat.setBaseColorFactor(0.14, 0.16, 0.19, 1.0);
-    await floorMat.setMetallicFactor(0.0);
-    await floorMat.setRoughnessFactor(0.95);
-    await floorMat.setDoubleSided(true);
-    _floorMaterial = floorMat;
-    await viewer.createGeometry(
-      floorGeom,
-      materialInstances: [floorMat.materialInstance],
-    );
-  }
-
-  Future<void> _syncOrbitCamera(thermion.ThermionViewer viewer) async {
-    if (_cameraUpdateInFlight) return;
-    _cameraUpdateInFlight = true;
+  void _syncOrbitCamera() {
+    final camera = _camera;
+    if (camera == null) return;
     _cameraDirty = false;
-    try {
-      final camera = await viewer.getActiveCamera();
-      await _orbitController.applyToCamera(
-        camera,
-        fovDegrees: _fovDegrees,
-        aspect: _viewportAspect,
-      );
-    } catch (_) {
-      // Ignore transient camera errors during shutdown.
-    } finally {
-      _cameraUpdateInFlight = false;
-    }
+    _orbitController.applyToCamera(camera, fovDegrees: _fovDegrees);
   }
 
   Future<void> _tryLoadExampleModel() async {
@@ -647,9 +565,9 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   }) async {
     setState(() => _isLoading = true);
     try {
-      await _viewerInitFuture;
-      final viewer = _viewer;
-      if (viewer == null) {
+      await _sceneInitFuture;
+      final scene = _scene;
+      if (scene == null) {
         _showMessage(
           '3D renderer unavailable: ${_sceneError ?? "not initialized"}',
           isError: true,
@@ -662,16 +580,16 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         resolveTexture: resolver?.resolve,
         useTextureAlpha: _useTextureAlpha,
       );
-      final result = await converter.toThermionScene(model, viewer);
+      final result = await converter.toFlutterScene(model, scene: scene);
       if (!mounted) {
-        await result.dispose(viewer);
+        result.detach();
         return;
       }
 
       final previous = _sceneResult;
       _sceneResult = result;
       if (previous != null) {
-        await previous.dispose(viewer);
+        previous.detach();
       }
 
       final texStatus = resolver != null && resolver.totalRequested > 0
@@ -876,9 +794,9 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       _cameraDirty = true;
     }
 
-    final viewer = _viewer;
-    if (viewer != null && _cameraDirty && !_followVmdCamera) {
-      unawaited(_syncOrbitCamera(viewer));
+    final scene = _scene;
+    if (scene != null && _cameraDirty && !_followVmdCamera) {
+      _syncOrbitCamera();
     }
 
     final item = _activeItem;
@@ -913,12 +831,13 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       }
     }
 
-    // Apply at most one completed worker frame at a time without blocking the
-    // Flutter UI thread; Thermion processes buffer updates on its native thread.
+    // Apply at most one completed worker frame per tick. flutter_scene
+    // uploads are plain CPU buffer writes, so this stays synchronous and
+    // cheap enough for the UI thread.
     final pending = _pendingWorkerFrame;
-    if (pending != null && !_uploadInFlight && viewer != null) {
+    if (pending != null) {
       _pendingWorkerFrame = null;
-      unawaited(_applyWorkerFrame(pending, viewer));
+      _applyWorkerFrame(pending);
     }
 
     // Dispatch a non-blocking frame evaluation to the background worker isolate
@@ -926,9 +845,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     if (_workerReady && (_poseDirty || _isPlaying) && !_worker.isBusy) {
       if (_activeItem == null && _cameraVmd == null) {
         _poseDirty = false;
-        if (viewer != null) {
-          unawaited(_resetSubmeshesToBindPose(viewer));
-        }
+        _resetSubmeshesToBindPose();
       } else {
         final dt = _isPlaying ? _accumulatedWorkerDt : 0.0;
         _accumulatedWorkerDt = 0.0;
@@ -954,11 +871,10 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     }
   }
 
-  Future<void> _resetSubmeshesToBindPose(thermion.ThermionViewer viewer) async {
-    final futures = <Future<void>>[
-      for (final s in _submeshes) s.resetToBindPose(viewer),
-    ];
-    await Future.wait(futures);
+  void _resetSubmeshesToBindPose() {
+    for (final s in _submeshes) {
+      s.resetToBindPose();
+    }
   }
 
   void _handleWorkerFrame(MmdFrameResult res) {
@@ -966,12 +882,8 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     _pendingWorkerFrame = res;
   }
 
-  Future<void> _applyWorkerFrame(
-    MmdFrameResult res,
-    thermion.ThermionViewer viewer,
-  ) async {
+  void _applyWorkerFrame(MmdFrameResult res) {
     if (!mounted || res.modelGeneration != _modelGeneration) return;
-    _uploadInFlight = true;
 
     _perfVmdUs = res.vmdMicros;
     _perfMorphUs = res.morphMicros;
@@ -983,77 +895,50 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       ..reset()
       ..start();
 
-    try {
-      final ops = <Future<void>>[];
-      final count = math.min(res.positions.length, _submeshes.length);
-      final quatCount = res.tangentQuats.length;
-      for (var i = 0; i < count; i++) {
-        final s = _submeshes[i];
-        ops.add(s.uploadPositions(res.positions[i]));
-        if (i < quatCount) {
-          ops.add(s.uploadTangentQuats(res.tangentQuats[i]));
-        }
+    final count = math.min(res.positions.length, _submeshes.length);
+    for (var i = 0; i < count; i++) {
+      final s = _submeshes[i];
+      s.uploadPositions(res.positions[i]);
+      if (i < res.normals.length) {
+        s.uploadNormals(res.normals[i]);
       }
-
-      for (final entry in res.uvUpdates.entries) {
-        final idx = entry.key;
-        if (idx >= 0 && idx < _submeshes.length) {
-          final s = _submeshes[idx];
-          ops.add(s.uploadTexCoords(entry.value));
-          s.uvDirty = true;
-        }
-      }
-
-      final matColors = res.materialColors;
-      if (matColors != null) {
-        for (var i = 0; i < _submeshes.length; i++) {
-          final o = i * 4;
-          if (o + 3 >= matColors.length) break;
-          final s = _submeshes[i];
-          ops.add(
-            s.applyMaterialColor(
-              viewer,
-              matColors[o],
-              matColors[o + 1],
-              matColors[o + 2],
-              matColors[o + 3],
-            ),
-          );
-        }
-      }
-
-      final cam = res.camera;
-      if (_followVmdCamera && cam != null && cam.length >= 10) {
-        ops.add(() async {
-          final camera = await viewer.getActiveCamera();
-          final fovDeg = (cam[9] * vm.radians2Degrees).clamp(10.0, 120.0);
-          final safeAspect = _viewportAspect.isFinite && _viewportAspect > 0.01
-              ? _viewportAspect
-              : 1.0;
-          await camera.setProjectionFromVerticalFieldOfView(
-            fovDeg,
-            0.05,
-            500.0,
-            safeAspect,
-          );
-          await camera.lookAt(
-            vm64.Vector3(cam[0], cam[1], cam[2]),
-            focus: vm64.Vector3(cam[3], cam[4], cam[5]),
-            up: vm64.Vector3(cam[6], cam[7], cam[8]),
-          );
-        }());
-      }
-
-      await Future.wait(ops);
-      _perfUploadUs = _uploadStopwatch.elapsedMicroseconds;
-      // Yield briefly to the OS/Win32 message loop so pointer clicks, sliders,
-      // and window dragging are never starved by continuous FFI uploads.
-      await Future<void>.delayed(const Duration(milliseconds: 4));
-    } catch (_) {
-      // Ignore transient upload errors if model/viewer is disposed mid-frame.
-    } finally {
-      _uploadInFlight = false;
     }
+
+    for (final entry in res.uvUpdates.entries) {
+      final idx = entry.key;
+      if (idx >= 0 && idx < _submeshes.length) {
+        _submeshes[idx].uploadTexCoords(entry.value);
+      }
+    }
+
+    final matColors = res.materialColors;
+    if (matColors != null) {
+      for (var i = 0; i < _submeshes.length; i++) {
+        final o = i * 4;
+        if (o + 3 >= matColors.length) break;
+        final s = _submeshes[i];
+        s.applyMaterialColor(
+          matColors[o],
+          matColors[o + 1],
+          matColors[o + 2],
+          matColors[o + 3],
+        );
+      }
+    }
+
+    final cam = res.camera;
+    final camera = _camera;
+    if (_followVmdCamera && cam != null && cam.length >= 10 && camera != null) {
+      camera.position.setValues(cam[0], cam[1], cam[2]);
+      camera.target.setValues(cam[3], cam[4], cam[5]);
+      camera.up.setValues(cam[6], cam[7], cam[8]);
+      camera.fovRadiansY = cam[9].clamp(
+        10.0 * vm.degrees2Radians,
+        120.0 * vm.degrees2Radians,
+      );
+    }
+
+    _perfUploadUs = _uploadStopwatch.elapsedMicroseconds;
   }
 
   String _formatPerfLine(int windowMs) {
@@ -1235,22 +1120,10 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     _prepareActiveAudio(autoPlay: false);
   }
 
-  Future<void> _toggleTextureAlpha(bool enabled) async {
+  void _toggleTextureAlpha(bool enabled) {
     setState(() => _useTextureAlpha = enabled);
-    final viewer = _viewer;
-    final sceneResult = _sceneResult;
-    if (viewer == null || sceneResult == null) return;
     for (final s in _submeshes) {
-      if (s.baseDiffuse.w >= 0.999 && s.hasTexture && s.hasTextureAlpha) {
-        await PmxSceneConverter.swapSubmeshAlphaMode(
-          viewer: viewer,
-          sampler: sceneResult.sampler,
-          submesh: s,
-          alphaMode: enabled
-              ? thermion.AlphaMode.MASK
-              : thermion.AlphaMode.OPAQUE,
-        );
-      }
+      s.setUseTextureAlpha(enabled);
     }
   }
 
@@ -1360,85 +1233,79 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (_viewer != null)
-                        LayoutBuilder(
-                          builder: (context, constraints) {
-                            if (constraints.maxHeight > 0 &&
-                                constraints.maxWidth > 0) {
-                              final aspect =
-                                  constraints.maxWidth / constraints.maxHeight;
-                              if ((aspect - _viewportAspect).abs() > 1e-4) {
-                                _viewportAspect = aspect;
-                                _cameraDirty = true;
-                              }
+                      if (_scene != null && _camera != null)
+                        Listener(
+                          onPointerSignal: (event) {
+                            if (_followVmdCamera) return;
+                            if (event is PointerScrollEvent) {
+                              _orbitController.dollyBy(
+                                -event.scrollDelta.dy * 0.015,
+                              );
+                              _cameraDirty = true;
                             }
-                            return Listener(
-                              onPointerSignal: (event) {
-                                if (_followVmdCamera) return;
-                                if (event is PointerScrollEvent) {
-                                  _orbitController.dollyBy(
-                                    -event.scrollDelta.dy * 0.015,
-                                  );
-                                  _cameraDirty = true;
-                                }
-                              },
-                              onPointerDown: (event) {
-                                if (_followVmdCamera) return;
-                                final isPanButton =
-                                    (event.buttons &
-                                        (kSecondaryMouseButton |
-                                            kMiddleMouseButton)) !=
-                                    0;
-                                if (isPanButton) {
-                                  _lastSecondaryPanPos = event.localPosition;
-                                }
-                              },
-                              onPointerMove: (event) {
-                                if (_followVmdCamera) return;
-                                final prev = _lastSecondaryPanPos;
-                                if (prev != null) {
-                                  final delta = event.localPosition - prev;
-                                  _lastSecondaryPanPos = event.localPosition;
-                                  _orbitController.panBy(delta.dx, delta.dy);
-                                  _cameraDirty = true;
-                                }
-                              },
-                              onPointerUp: (_) => _lastSecondaryPanPos = null,
-                              onPointerCancel: (_) =>
-                                  _lastSecondaryPanPos = null,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onScaleStart: (_) => _lastScaleValue = 1.0,
-                                onScaleUpdate: (details) {
-                                  if (_followVmdCamera) return;
-                                  if (_lastSecondaryPanPos != null) return;
-                                  if (details.pointerCount >= 2) {
-                                    final scaleDelta =
-                                        details.scale - _lastScaleValue;
-                                    _lastScaleValue = details.scale;
-                                    if (scaleDelta.abs() > 1e-4) {
-                                      _orbitController.dollyBy(
-                                        scaleDelta * 8.0,
-                                      );
-                                    }
-                                    _orbitController.panBy(
-                                      details.focalPointDelta.dx,
-                                      details.focalPointDelta.dy,
-                                    );
-                                  } else {
-                                    _orbitController.orbitBy(
-                                      -details.focalPointDelta.dx * 0.008,
-                                      details.focalPointDelta.dy * 0.008,
-                                    );
-                                  }
-                                  _cameraDirty = true;
-                                },
-                                child: thermion.ThermionWidget(
-                                  viewer: _viewer!,
-                                ),
-                              ),
-                            );
                           },
+                          onPointerDown: (event) {
+                            if (_followVmdCamera) return;
+                            final isPanButton =
+                                (event.buttons &
+                                    (kSecondaryMouseButton |
+                                        kMiddleMouseButton)) !=
+                                0;
+                            if (isPanButton) {
+                              _lastSecondaryPanPos = event.localPosition;
+                            }
+                          },
+                          onPointerMove: (event) {
+                            if (_followVmdCamera) return;
+                            final prev = _lastSecondaryPanPos;
+                            if (prev != null) {
+                              final delta = event.localPosition - prev;
+                              _lastSecondaryPanPos = event.localPosition;
+                              _orbitController.panBy(delta.dx, delta.dy);
+                              _cameraDirty = true;
+                            }
+                          },
+                          onPointerUp: (_) => _lastSecondaryPanPos = null,
+                          onPointerCancel: (_) =>
+                              _lastSecondaryPanPos = null,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onScaleStart: (_) => _lastScaleValue = 1.0,
+                            onScaleUpdate: (details) {
+                              if (_followVmdCamera) return;
+                              if (_lastSecondaryPanPos != null) return;
+                              if (details.pointerCount >= 2) {
+                                final scaleDelta =
+                                    details.scale - _lastScaleValue;
+                                _lastScaleValue = details.scale;
+                                if (scaleDelta.abs() > 1e-4) {
+                                  _orbitController.dollyBy(
+                                    scaleDelta * 8.0,
+                                  );
+                                }
+                                _orbitController.panBy(
+                                  details.focalPointDelta.dx,
+                                  details.focalPointDelta.dy,
+                                );
+                              } else {
+                                _orbitController.orbitBy(
+                                  -details.focalPointDelta.dx * 0.008,
+                                  details.focalPointDelta.dy * 0.008,
+                                );
+                              }
+                              _cameraDirty = true;
+                            },
+                            child: ColoredBox(
+                              // The scene clears to transparent; this dark
+                              // backdrop replaces the old Filament background
+                              // color (#14171C).
+                              color: const Color(0xFF14171C),
+                              child: fscene.SceneView(
+                                _scene!,
+                                camera: _camera,
+                              ),
+                            ),
+                          ),
                         )
                       else
                         Container(
