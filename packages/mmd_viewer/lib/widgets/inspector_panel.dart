@@ -10,12 +10,19 @@ class InspectorPanel extends StatelessWidget {
     super.key,
     required this.pmxModel,
     required this.textureStatus,
+    required this.useTextureAlpha,
+    required this.physicsEnabled,
     required this.sequence,
     required this.activeSequenceIndex,
+    required this.cameraVmd,
     required this.fovDegrees,
     required this.orbitDistance,
     required this.onUploadPmx,
+    required this.onToggleTextureAlpha,
+    required this.onTogglePhysics,
     required this.onAddVmds,
+    required this.onUploadCameraVmd,
+    required this.onClearCameraVmd,
     required this.onSelectSequenceItem,
     required this.onAttachAudioToItem,
     required this.onRemoveAudioFromItem,
@@ -29,13 +36,20 @@ class InspectorPanel extends StatelessWidget {
 
   final PmxModel? pmxModel;
   final String? textureStatus;
+  final bool useTextureAlpha;
+  final bool physicsEnabled;
   final List<MmdSequenceItem> sequence;
   final int activeSequenceIndex;
+  final MmdSequenceItem? cameraVmd;
   final double fovDegrees;
   final double orbitDistance;
 
   final VoidCallback onUploadPmx;
+  final ValueChanged<bool> onToggleTextureAlpha;
+  final ValueChanged<bool> onTogglePhysics;
   final VoidCallback onAddVmds;
+  final VoidCallback onUploadCameraVmd;
+  final VoidCallback onClearCameraVmd;
   final ValueChanged<int> onSelectSequenceItem;
   final ValueChanged<int> onAttachAudioToItem;
   final ValueChanged<int> onRemoveAudioFromItem;
@@ -111,6 +125,28 @@ class InspectorPanel extends StatelessWidget {
                         if (textureStatus != null) _StatChip(textureStatus!),
                       ],
                     ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Texture Alpha Cutout',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      value: useTextureAlpha,
+                      onChanged: onToggleTextureAlpha,
+                    ),
+                    if (pmxModel!.rigidBodies.isNotEmpty)
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          'Physics (${pmxModel!.rigidBodies.length} bodies)',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        value: physicsEnabled,
+                        onChanged: onTogglePhysics,
+                      ),
                   ],
                 ),
               ),
@@ -181,11 +217,43 @@ class InspectorPanel extends StatelessWidget {
           const SizedBox(height: 16),
           _SectionHeader(
             title: 'Camera',
-            trailing: TextButton(
-              onPressed: onResetCamera,
-              child: const Text('Reset'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: onUploadCameraVmd,
+                  child: const Text('Cam VMD'),
+                ),
+                TextButton(
+                  onPressed: onResetCamera,
+                  child: const Text('Reset'),
+                ),
+              ],
             ),
           ),
+          if (cameraVmd != null)
+            Card(
+              color: colors.primaryContainer.withValues(alpha: 0.35),
+              child: ListTile(
+                dense: true,
+                leading: const Icon(Icons.videocam, size: 18),
+                title: Text(
+                  cameraVmd!.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${cameraVmd!.maxFrame}f • ${cameraVmd!.durationSeconds.toStringAsFixed(1)}s',
+                  style: theme.textTheme.labelSmall,
+                ),
+                trailing: IconButton(
+                  tooltip: 'Clear camera VMD',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onClearCameraVmd,
+                  icon: const Icon(Icons.close, size: 16),
+                ),
+              ),
+            ),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(12),
@@ -320,7 +388,9 @@ class _SequenceTile extends StatelessWidget {
         onTap: onTap,
         leading: CircleAvatar(
           radius: 12,
-          backgroundColor: isActive ? colors.primary : colors.surfaceContainerHighest,
+          backgroundColor: isActive
+              ? colors.primary
+              : colors.surfaceContainerHighest,
           child: Text(
             '${index + 1}',
             style: theme.textTheme.labelSmall?.copyWith(
@@ -328,11 +398,7 @@ class _SequenceTile extends StatelessWidget {
             ),
           ),
         ),
-        title: Text(
-          item.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(
           tags.join(' • '),
           maxLines: 1,
@@ -348,7 +414,9 @@ class _SequenceTile extends StatelessWidget {
               onPressed: onAttachAudio,
               color: item.audio != null ? colors.primary : null,
               icon: Icon(
-                item.audio != null ? Icons.music_note : Icons.music_note_outlined,
+                item.audio != null
+                    ? Icons.music_note
+                    : Icons.music_note_outlined,
                 size: 16,
               ),
             ),
@@ -385,10 +453,7 @@ class _SequenceTile extends StatelessWidget {
 }
 
 class _AudioOffsetCard extends StatelessWidget {
-  const _AudioOffsetCard({
-    required this.audio,
-    required this.onOffsetChanged,
-  });
+  const _AudioOffsetCard({required this.audio, required this.onOffsetChanged});
 
   final MmdAudioTrack audio;
   final ValueChanged<int> onOffsetChanged;

@@ -89,7 +89,9 @@ class PlaybackBar extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           border: Border(
-            top: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.4)),
+            top: BorderSide(
+              color: colors.outlineVariant.withValues(alpha: 0.4),
+            ),
           ),
         ),
         child: Column(
@@ -236,10 +238,7 @@ class PlaybackBar extends StatelessWidget {
                       onSelected: onSpeedChanged,
                       itemBuilder: (context) => [
                         for (final s in _speeds)
-                          PopupMenuItem(
-                            value: s,
-                            child: Text('${s}x'),
-                          ),
+                          PopupMenuItem(value: s, child: Text('${s}x')),
                       ],
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
@@ -251,7 +250,10 @@ class PlaybackBar extends StatelessWidget {
                           children: [
                             const Icon(Icons.speed, size: 18),
                             const SizedBox(width: 4),
-                            Text('${speed}x', style: theme.textTheme.labelLarge),
+                            Text(
+                              '${speed}x',
+                              style: theme.textTheme.labelLarge,
+                            ),
                           ],
                         ),
                       ),

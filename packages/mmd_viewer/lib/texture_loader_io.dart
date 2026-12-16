@@ -25,12 +25,18 @@ Future<Uint8List?> readRelativeFileBytes(
       currentDir = currentDir.parent;
       continue;
     }
-    final exactDir = Directory('${currentDir.path}${Platform.pathSeparator}$seg');
+    final exactDir = Directory(
+      '${currentDir.path}${Platform.pathSeparator}$seg',
+    );
     if (await exactDir.exists()) {
       currentDir = exactDir;
       continue;
     }
-    final matched = await _findEntryCaseInsensitive(currentDir, seg, isDir: true);
+    final matched = await _findEntryCaseInsensitive(
+      currentDir,
+      seg,
+      isDir: true,
+    );
     if (matched is Directory) {
       currentDir = matched;
     } else {
@@ -40,7 +46,9 @@ Future<Uint8List?> readRelativeFileBytes(
 
   if (segments.isEmpty) return null;
   final fileName = segments.last;
-  final exactFile = File('${currentDir.path}${Platform.pathSeparator}$fileName');
+  final exactFile = File(
+    '${currentDir.path}${Platform.pathSeparator}$fileName',
+  );
   if (await exactFile.exists()) {
     return exactFile.readAsBytes();
   }
@@ -63,9 +71,7 @@ Future<FileSystemEntity?> _findEntryCaseInsensitive(
   if (!await dir.exists()) return null;
   final lower = targetName.toLowerCase();
   await for (final entity in dir.list(followLinks: false)) {
-    final name = entity.uri.pathSegments
-        .where((s) => s.isNotEmpty)
-        .lastOrNull;
+    final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull;
     if (name != null && name.toLowerCase() == lower) {
       if (isDir && entity is Directory) return entity;
       if (!isDir && entity is File) return entity;

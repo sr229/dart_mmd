@@ -63,10 +63,7 @@ class CameraHud extends StatelessWidget {
                 onPressed: () => onSelectPreset(preset),
                 child: Text(preset.label, style: textStyle),
               ),
-            const SizedBox(
-              height: 18,
-              child: VerticalDivider(width: 8),
-            ),
+            const SizedBox(height: 18, child: VerticalDivider(width: 8)),
             IconButton(
               tooltip: 'Reset & frame model',
               visualDensity: VisualDensity.compact,

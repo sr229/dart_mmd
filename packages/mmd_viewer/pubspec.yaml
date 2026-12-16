@@ -1,5 +1,5 @@
 name: mmd_viewer
-description: "MMD (MikuMikuDance) demo viewer: renders PMX models and plays VMD motion via flutter_scene."
+description: "MMD (MikuMikuDance) demo viewer: renders PMX models and plays VMD motion via Thermion (Filament)."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -40,21 +40,24 @@ dependencies:
     path: ../mmd_parser
 
   # flutter_scene mainline renderer (Flutter GPU / Impeller).
-  flutter_scene: ^0.24.6
-
   # Native file pickers for .pmx / .vmd loading (desktop + web + mobile).
   file_selector: ^1.0.3
 
   # Vector math for camera/bone transforms.
   vector_math: ^2.2.0
 
-
+  # --- Physics backends (see lib/mmd_physics_backend.dart) ---
+  # Jolt drives bone physics on native builds; it cannot load on the web.
+  # Rapier is the web backend. Its hook also links a native library on
+  # desktop, which this app does not use: the cost of web coverage from a
+  # package with no build opt-out.
+  # JointDesc types are not re-exported through flutter_scene/physics.dart.
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.6
   archive: ^4.7.1
   audioplayers: ^6.8.1
-
+  thermion_flutter: ^0.8.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -83,15 +86,11 @@ flutter:
   #   - images/a_dot_ham.jpeg
 
   # An image asset can refer to one or more resolution-specific "variants", see
-  # https://flutter.dev/assets-and-images/#resolution-aware
-
-  # For details regarding adding assets from package dependencies, see
   # https://flutter.dev/assets-and-images/#from-packages
 
   # To add custom fonts to your application, add a fonts section here,
-  # in this "flutter" section. Each entry in this list should have a
-  # "family" key with the font family name, and a "fonts" key with a
-  # list giving the asset and other descriptors for the font. For
+  # in this "flutter" section. Each entry in the list should have a "family" key with the font family name,
+  # and a fonts key with a list giving the asset and other descriptors for the font. For
   # example:
   # fonts:
   #   - family: Schyler

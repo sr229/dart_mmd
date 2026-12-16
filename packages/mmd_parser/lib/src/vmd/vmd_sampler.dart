@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import '../model/vectors.dart';
@@ -21,9 +22,9 @@ class VmdSample {
     required this.shadow,
     required Map<String, bool> ikEnabled,
     required this.modelDisplay,
-  }) : bonePoses = Map.unmodifiable(bonePoses),
-       morphWeights = Map.unmodifiable(morphWeights),
-       ikEnabled = Map.unmodifiable(ikEnabled);
+  }) : bonePoses = UnmodifiableMapView(bonePoses),
+       morphWeights = UnmodifiableMapView(morphWeights),
+       ikEnabled = UnmodifiableMapView(ikEnabled);
 
   /// The (possibly fractional) frame that was sampled.
   final double frame;
@@ -64,36 +65,53 @@ class VmdSample {
 /// key range the end values hold.
 class VmdSampler {
   VmdSampler(VmdModel model, {this.boneCurveSide = BoneCurveSide.right}) {
+    final boneGroups = <String, List<VmdBoneFrame>>{};
     for (final frame in model.boneFrames) {
-      (_boneTracks[frame.boneName] ??= []).add(frame);
+      (boneGroups[frame.boneName] ??= []).add(frame);
     }
-    for (final track in _boneTracks.values) {
-      track.sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
+    for (final entry in boneGroups.entries) {
+      entry.value.sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
+      _boneTracks[entry.key] = _Track(entry.value, (k) => k.frameNumber);
     }
+    final morphGroups = <String, List<VmdMorphFrame>>{};
     for (final frame in model.morphFrames) {
-      (_morphTracks[frame.morphName] ??= []).add(frame);
+      (morphGroups[frame.morphName] ??= []).add(frame);
     }
-    for (final track in _morphTracks.values) {
-      track.sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
+    for (final entry in morphGroups.entries) {
+      entry.value.sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
+      _morphTracks[entry.key] = _Track(entry.value, (k) => k.frameNumber);
     }
-    _cameraKeys = [...model.cameraFrames]
-      ..sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
-    _lightKeys = [...model.lightFrames]
-      ..sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
-    _shadowKeys = [...model.shadowFrames]
-      ..sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
-    _ikKeys = [...model.ikFrames]
-      ..sort((a, b) => a.frameNumber.compareTo(b.frameNumber));
+    _camera = _Track(
+      _sortedByFrame(model.cameraFrames, (k) => k.frameNumber),
+      (k) => k.frameNumber,
+    );
+    _light = _Track(
+      _sortedByFrame(model.lightFrames, (k) => k.frameNumber),
+      (k) => k.frameNumber,
+    );
+    _shadow = _Track(
+      _sortedByFrame(model.shadowFrames, (k) => k.frameNumber),
+      (k) => k.frameNumber,
+    );
+    _ik = _Track(
+      _sortedByFrame(model.ikFrames, (k) => k.frameNumber),
+      (k) => k.frameNumber,
+    );
+  }
+
+  static List<T> _sortedByFrame<T>(List<T> keys, int Function(T) at) {
+    final sorted = [...keys]..sort((a, b) => at(a).compareTo(at(b)));
+    return sorted;
   }
 
   final BoneCurveSide boneCurveSide;
 
-  final Map<String, List<VmdBoneFrame>> _boneTracks = {};
-  final Map<String, List<VmdMorphFrame>> _morphTracks = {};
-  late final List<VmdCameraFrame> _cameraKeys;
-  late final List<VmdLightFrame> _lightKeys;
-  late final List<VmdShadowFrame> _shadowKeys;
-  late final List<VmdIkFrame> _ikKeys;
+  final Map<String, _Track<VmdBoneFrame>> _boneTracks = {};
+  final Map<String, _Track<VmdMorphFrame>> _morphTracks = {};
+  late final _Track<VmdCameraFrame> _camera;
+  late final _Track<VmdLightFrame> _light;
+  late final _Track<VmdShadowFrame> _shadow;
+  late final _Track<VmdIkFrame> _ik;
 
   /// Samples every track at fractional [frame] (30 fps timeline).
   VmdSample sample(double frame) {
@@ -109,7 +127,7 @@ class VmdSampler {
     // IK: discrete state from the last frame at or before [frame].
     final ikEnabled = <String, bool>{};
     var display = true;
-    for (final key in _ikKeys) {
+    for (final key in _ik.keys) {
       if (key.frameNumber > frame) break;
       display = key.display;
       for (final toggle in key.toggles) {
@@ -145,9 +163,9 @@ class VmdSampler {
     return lo - 1;
   }
 
-  (Vec3, Vec4) _sampleBone(List<VmdBoneFrame> keys, double frame) {
-    final times = [for (final k in keys) k.frameNumber];
-    final i = _segmentIndex(times, frame);
+  (Vec3, Vec4) _sampleBone(_Track<VmdBoneFrame> track, double frame) {
+    final keys = track.keys;
+    final i = _segmentIndex(track.times, frame);
     if (i < 0) return (keys.first.position, keys.first.rotation);
     if (i == keys.length - 1 || keys[i].frameNumber == frame) {
       return (keys[i].position, keys[i].rotation);
@@ -172,9 +190,9 @@ class VmdSampler {
     return (position, rotation);
   }
 
-  double _sampleMorph(List<VmdMorphFrame> keys, double frame) {
-    final times = [for (final k in keys) k.frameNumber];
-    final i = _segmentIndex(times, frame);
+  double _sampleMorph(_Track<VmdMorphFrame> track, double frame) {
+    final keys = track.keys;
+    final i = _segmentIndex(track.times, frame);
     if (i < 0) return keys.first.weight;
     if (i == keys.length - 1 || keys[i].frameNumber == frame) {
       return keys[i].weight;
@@ -187,15 +205,15 @@ class VmdSampler {
   }
 
   VmdCameraFrame? _sampleCamera(double frame) {
-    if (_cameraKeys.isEmpty) return null;
-    final times = [for (final k in _cameraKeys) k.frameNumber];
-    final i = _segmentIndex(times, frame);
-    if (i < 0) return _cameraKeys.first;
-    if (i == _cameraKeys.length - 1 || _cameraKeys[i].frameNumber == frame) {
-      return _cameraKeys[i];
+    final keys = _camera.keys;
+    if (keys.isEmpty) return null;
+    final i = _segmentIndex(_camera.times, frame);
+    if (i < 0) return keys.first;
+    if (i == keys.length - 1 || keys[i].frameNumber == frame) {
+      return keys[i];
     }
-    final left = _cameraKeys[i];
-    final right = _cameraKeys[i + 1];
+    final left = keys[i];
+    final right = keys[i + 1];
     final ratio =
         (frame - left.frameNumber) / (right.frameNumber - left.frameNumber);
     double ease(int channel) =>
@@ -230,15 +248,15 @@ class VmdSampler {
   }
 
   VmdLightFrame? _sampleLight(double frame) {
-    if (_lightKeys.isEmpty) return null;
-    final times = [for (final k in _lightKeys) k.frameNumber];
-    final i = _segmentIndex(times, frame);
-    if (i < 0) return _lightKeys.first;
-    if (i == _lightKeys.length - 1 || _lightKeys[i].frameNumber == frame) {
-      return _lightKeys[i];
+    final keys = _light.keys;
+    if (keys.isEmpty) return null;
+    final i = _segmentIndex(_light.times, frame);
+    if (i < 0) return keys.first;
+    if (i == keys.length - 1 || keys[i].frameNumber == frame) {
+      return keys[i];
     }
-    final left = _lightKeys[i];
-    final right = _lightKeys[i + 1];
+    final left = keys[i];
+    final right = keys[i + 1];
     final ratio =
         (frame - left.frameNumber) / (right.frameNumber - left.frameNumber);
     return VmdLightFrame(
@@ -257,15 +275,15 @@ class VmdSampler {
   }
 
   VmdShadowFrame? _sampleShadow(double frame) {
-    if (_shadowKeys.isEmpty) return null;
-    final times = [for (final k in _shadowKeys) k.frameNumber];
-    final i = _segmentIndex(times, frame);
-    if (i < 0) return _shadowKeys.first;
-    if (i == _shadowKeys.length - 1 || _shadowKeys[i].frameNumber == frame) {
-      return _shadowKeys[i];
+    final keys = _shadow.keys;
+    if (keys.isEmpty) return null;
+    final i = _segmentIndex(_shadow.times, frame);
+    if (i < 0) return keys.first;
+    if (i == keys.length - 1 || keys[i].frameNumber == frame) {
+      return keys[i];
     }
-    final left = _shadowKeys[i];
-    final right = _shadowKeys[i + 1];
+    final left = keys[i];
+    final right = keys[i + 1];
     final ratio =
         (frame - left.frameNumber) / (right.frameNumber - left.frameNumber);
     // Mode is discrete; distance only blends within the same mode.
@@ -323,4 +341,22 @@ Vec4 slerp(Vec4 a, Vec4 b, double t) {
   final length = math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
   if (length == 0) return (0, 0, 0, 1);
   return (q.x / length, q.y / length, q.z / length, q.w / length);
+}
+
+/// A sorted keyframe track with its frame-number column cached.
+///
+/// [_segmentIndex] binary-searches that column, and rebuilding it per sample
+/// cost one list allocation of every key's frame number *per track per frame*
+/// — for a rigged model with a few hundred tracks that is the dominant
+/// allocation in the playback loop. Frame numbers never change after
+/// [VmdSampler] is constructed, so the column is derived once here instead.
+class _Track<T> {
+  _Track(this.keys, int Function(T key) frameOf)
+    : times = [for (final key in keys) frameOf(key)];
+
+  /// Keys ordered by ascending frame number.
+  final List<T> keys;
+
+  /// `keys.map((k) => k.frameNumber)`, kept in step with [keys].
+  final List<int> times;
 }

@@ -1,10 +1,10 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
-import 'package:flutter_scene/scene.dart';
 
-import 'texture_loader_stub.dart'
-    if (dart.library.io) 'texture_loader_io.dart';
+import 'pmx_to_scene.dart';
+import 'texture_loader_stub.dart' if (dart.library.io) 'texture_loader_io.dart';
 
 /// A single `.pmx` or `.vmd` entry extracted from a ZIP archive.
 class ZipModelEntry {
@@ -124,8 +124,8 @@ String normalizeRelativePath(String baseDir, String relativePath) {
   return stack.join('/');
 }
 
-/// Resolves and decodes textures for a PMX model, caching decoded [Texture2D]
-/// instances by normalized path.
+/// Resolves and decodes textures for a PMX model, caching decoded RGBA
+/// [ResolvedPmxTexture] instances by normalized path.
 class PmxTextureResolver {
   PmxTextureResolver._(this._loadBytes);
 
@@ -144,12 +144,12 @@ class PmxTextureResolver {
   }
 
   final Future<Uint8List?> Function(String relativePath) _loadBytes;
-  final Map<String, Future<Texture2D?>> _cache = {};
+  final Map<String, Future<ResolvedPmxTexture?>> _cache = {};
 
   int resolvedCount = 0;
   int totalRequested = 0;
 
-  Future<Texture2D?> resolve(String relativePath) {
+  Future<ResolvedPmxTexture?> resolve(String relativePath) {
     final key = relativePath.replaceAll('\\', '/').toLowerCase();
     return _cache.putIfAbsent(key, () async {
       totalRequested++;
@@ -161,19 +161,66 @@ class PmxTextureResolver {
     });
   }
 
-  Future<Texture2D?> _decodeTexture(Uint8List bytes, String path) async {
+  Future<ResolvedPmxTexture?> _decodeTexture(
+    Uint8List bytes,
+    String path,
+  ) async {
     try {
       if (path.toLowerCase().endsWith('.tga')) {
         final tga = _decodeTgaToRgba(bytes);
         if (tga != null) {
-          return Texture2D.fromPixels(tga.pixels, tga.width, tga.height);
+          final alpha = _inspectAlpha(tga.pixels);
+          return ResolvedPmxTexture(
+            pixels: tga.pixels,
+            width: tga.width,
+            height: tga.height,
+            hasAlpha: alpha.hasAlpha,
+            hasPartialAlpha: alpha.hasPartialAlpha,
+          );
         }
       }
-      final image = await imageFromBytes(bytes);
-      return await Texture2D.fromImage(image);
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      final width = image.width;
+      final height = image.height;
+      final byteData = await image.toByteData(
+        format: ui.ImageByteFormat.rawStraightRgba,
+      );
+      image.dispose();
+      codec.dispose();
+      if (byteData == null) return null;
+      final rgba = byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+      final alpha = _inspectAlpha(rgba);
+      return ResolvedPmxTexture(
+        pixels: rgba,
+        width: width,
+        height: height,
+        hasAlpha: alpha.hasAlpha,
+        hasPartialAlpha: alpha.hasPartialAlpha,
+      );
     } catch (_) {
       return null;
     }
+  }
+
+  static ({bool hasAlpha, bool hasPartialAlpha}) _inspectAlpha(Uint8List rgba) {
+    var hasAlpha = false;
+    var hasPartialAlpha = false;
+    for (var i = 3; i < rgba.length; i += 4) {
+      final a = rgba[i];
+      if (a < 255) {
+        hasAlpha = true;
+        if (a > 8 && a < 247) {
+          hasPartialAlpha = true;
+          break;
+        }
+      }
+    }
+    return (hasAlpha: hasAlpha, hasPartialAlpha: hasPartialAlpha);
   }
 }
 
