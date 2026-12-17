@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:dart_mmd_parser/dart_mmd_parser.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
@@ -11,6 +10,8 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_scene/scene.dart' as fscene;
+import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'mmd_animator.dart';
@@ -164,9 +165,13 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
   void _initAudio() {
     try {
+      // Registers the media_kit (libmpv) audio backend on Windows/Linux;
+      // a no-op on Android/iOS/macOS/web, which use just_audio's own
+      // native plugins.
+      JustAudioMediaKit.ensureInitialized();
       final player = AudioPlayer();
       _audioPlayer = player;
-      _audioPositionSub = player.onPositionChanged.listen((pos) {
+      _audioPositionSub = player.positionStream.listen((pos) {
         _lastAudioPosition = pos;
       });
     } catch (_) {
@@ -1156,16 +1161,17 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       if (_loadedAudioKey != key) {
         _loadedAudioKey = key;
         _lastAudioPosition = null;
-        await player.setSource(
-          BytesSource(audio.bytes, mimeType: audio.mimeType),
+        await player.setAudioSource(
+          _BytesAudioSource(audio.bytes, audio.mimeType),
         );
       }
       await player.setVolume(_isMuted ? 0.0 : _volume);
-      await player.setPlaybackRate(_speed);
+      await player.setSpeed(_speed);
       final targetPos = _audioDurationForFrame(_currentFrame, audio);
       await player.seek(targetPos);
       if (autoPlay) {
-        await player.resume();
+        // just_audio's play() resumes from the current position.
+        await player.play();
       } else {
         await player.pause();
       }
@@ -1625,7 +1631,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
                             },
                             onSpeedChanged: (s) {
                               setState(() => _speed = s);
-                              _audioPlayer?.setPlaybackRate(s);
+                              _audioPlayer?.setSpeed(s);
                             },
                             onCycleLoopMode: () {
                               const modes = MmdLoopMode.values;
@@ -1660,6 +1666,33 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// In-memory audio track served through just_audio's streaming proxy so
+/// playback and seeking work on every backend (including the media_kit
+/// desktop plugin) without touching the file system. Supports byte-range
+/// requests so the player can seek inside the track.
+class _BytesAudioSource extends StreamAudioSource {
+  // ignore: experimental_member_use
+  _BytesAudioSource(this._bytes, this._mimeType);
+
+  final Uint8List _bytes;
+  final String? _mimeType;
+
+  @override
+  // ignore: experimental_member_use
+  Future<StreamAudioResponse> request([int? start, int? end]) async {
+    final from = start ?? 0;
+    final to = end ?? _bytes.length;
+    // ignore: experimental_member_use
+    return StreamAudioResponse(
+      sourceLength: _bytes.length,
+      contentLength: to - from,
+      offset: from,
+      stream: Stream.value(_bytes.sublist(from, to)),
+      contentType: _mimeType ?? 'application/octet-stream',
     );
   }
 }

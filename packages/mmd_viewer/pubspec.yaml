@@ -60,7 +60,13 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.6
   archive: ^4.7.1
-  audioplayers: ^6.8.1
+  # just_audio replaces audioplayers: its Windows/Linux desktop backends
+  # keep platform-channel traffic off the UI thread, fixing the freeze that
+  # occurred when interacting with playback controls.
+  just_audio: ^0.10.6
+  just_audio_media_kit: ^2.1.0
+  media_kit_libs_windows_audio: ^1.0.9
+  media_kit_libs_linux: ^1.2.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
