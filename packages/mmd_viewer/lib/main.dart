@@ -66,6 +66,11 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   Offset? _lastSecondaryPanPos;
   String? _sceneError;
 
+  /// True once the scene graph exists AND flutter_scene's engine resources
+  /// (shader libraries, GPU backend) have finished loading, so the first
+  /// visible frame actually renders. The studio UI stays hidden until then.
+  bool _sceneReady = false;
+
   /// Scene document: every loaded actor plus selection state. Each actor owns
   /// its own compute worker; only the primary actor's camera track drives the
   /// viewport camera.
@@ -267,9 +272,19 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         fovNear: 0.05,
         fovFar: 500.0,
       );
+      // flutter_scene skips frames (and logs "not ready to render") until
+      // its static engine resources finish loading. Wait for them here so
+      // the boot screen absorbs the cost and the studio UI only appears
+      // once the viewport can draw its first frame.
+      await fscene.Scene.initializeStaticResources();
+      if (!mounted) {
+        scene.dispose();
+        return;
+      }
       setState(() {
         _scene = scene;
         _camera = camera;
+        _sceneReady = true;
         _sceneError = null;
       });
       _syncOrbitCamera();
@@ -1247,6 +1262,11 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Keep the whole studio UI hidden until the renderer is truly ready;
+    // a scene-init failure falls through so the error placeholder shows.
+    if (!_sceneReady && _sceneError == null) {
+      return const _StudioBootScreen();
+    }
     final size = MediaQuery.sizeOf(context);
     final isWide = size.width >= 880;
     final active = _activeItem;
@@ -1639,6 +1659,50 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Full-screen boot state shown until flutter_scene's engine resources are
+/// ready, so the studio UI only appears once the viewport can render.
+class _StudioBootScreen extends StatelessWidget {
+  const _StudioBootScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: Studio.background,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 28,
+              height: 28,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: Studio.accent,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'MMD Studio Viewer',
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: theme.colorScheme.onSurface,
+                letterSpacing: 0.4,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Preparing 3D stage…',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
