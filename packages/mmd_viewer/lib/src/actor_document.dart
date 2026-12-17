@@ -159,8 +159,9 @@ class ActorDocument {
   /// Combined bounds used to frame the viewport camera: dancers only when at
   /// least one dancer exists, otherwise every actor with bounds.
   vm.Aabb3? get framingBounds {
-    final dancers = _actors
-        .where((a) => a.role == ActorRole.dancer && a.bounds != null);
+    final dancers = _actors.where(
+      (a) => a.role == ActorRole.dancer && a.bounds != null,
+    );
     final source = dancers.isNotEmpty
         ? dancers
         : _actors.where((a) => a.bounds != null);
@@ -189,4 +190,18 @@ class ActorDocument {
     if (lo == null || hi == null) return null;
     return vm.Aabb3.minMax(lo, hi);
   }
+}
+
+/// Whether [actor]'s PMX model name matches the model name recorded in a
+/// VMD header ([vmdModelName]), ignoring case and surrounding whitespace.
+/// Both the Japanese and English PMX names are considered, since VMDs are
+/// recorded against whichever name the model was registered under.
+bool actorTargetsVmdModel(Actor actor, String vmdModelName) {
+  final target = vmdModelName.trim().toLowerCase();
+  if (target.isEmpty) return false;
+  String norm(String s) => s.trim().toLowerCase();
+  final model = actor.model;
+  if (model == null) return norm(actor.name) == target;
+  if (norm(model.name) == target) return true;
+  return model.englishName.isNotEmpty && norm(model.englishName) == target;
 }

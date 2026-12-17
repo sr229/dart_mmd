@@ -232,6 +232,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         );
         scene.add(node);
       }
+
       addFill(
         'fill',
         vm.Vector3(0.45, 0.25, 0.85),
@@ -591,12 +592,11 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       actor.sceneResult = result;
       actor.submeshes = result.submeshes;
       actor.bounds = result.bounds;
-      actor.textureStatus =
-          resolver != null && resolver.totalRequested > 0
-              ? '${resolver.resolvedCount}/${resolver.totalRequested} tex'
-              : (model.textures.isNotEmpty && kIsWeb && resolver == null)
-              ? '0/${model.textures.length} tex (use ZIP)'
-              : null;
+      actor.textureStatus = resolver != null && resolver.totalRequested > 0
+          ? '${resolver.resolvedCount}/${resolver.totalRequested} tex'
+          : (model.textures.isNotEmpty && kIsWeb && resolver == null)
+          ? '0/${model.textures.length} tex (use ZIP)'
+          : null;
 
       final worker = MmdComputeWorker.create();
       actor.worker = worker;
@@ -946,12 +946,25 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         final dt = _isPlaying ? _accumulatedWorkerDt : 0.0;
         _accumulatedWorkerDt = 0.0;
         _poseDirty = false;
+        // A motion VMD records the model name it was authored for in its
+        // header, so the VMDs — not the editor — decide which actors a
+        // track animates: route it only to actors whose PMX name matches.
+        // When no actor matches (or the header is empty) every actor
+        // receives the motion, keeping generic VMDs working as before.
+        final active = _activeItem;
+        final targeted = <String>{
+          if (active != null)
+            for (final a in _actors.actors)
+              if (actorTargetsVmdModel(a, active.vmd.modelName)) a.id,
+        };
         for (final actor in _actors.actors) {
           if (!actor.visible || !actor.workerReady) continue;
           final worker = actor.worker;
           if (worker == null || worker.isBusy) continue;
+          final receivesMotion =
+              targeted.isEmpty || targeted.contains(actor.id);
           worker.requestFrame(
-            motionId: _activeItem?.id,
+            motionId: receivesMotion ? active?.id : null,
             frame: _currentFrame,
             deltaSeconds: dt,
             physicsEnabled: actor.physicsEnabled,
@@ -1465,10 +1478,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
                     right: panelInset + 8,
                     child: ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxWidth: math.max(
-                          240.0,
-                          size.width - 24 - panelInset,
-                        ),
+                        maxWidth: math.max(240.0, size.width - 24 - panelInset),
                       ),
                       child: CameraHud(
                         autoOrbit: _autoOrbit,
@@ -1548,7 +1558,9 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
                               final willPlay = !_isPlaying;
                               final maxF = _effectiveMaxFrame;
                               setState(() {
-                                if (willPlay && maxF > 0 && _currentFrame >= maxF) {
+                                if (willPlay &&
+                                    maxF > 0 &&
+                                    _currentFrame >= maxF) {
                                   _currentFrame = 0.0;
                                 }
                                 _isPlaying = willPlay;
@@ -1562,9 +1574,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
                                 _currentFrame = 0.0;
                                 _poseDirty = true;
                               });
-                              _forEachWorker(
-                                (worker) => worker.resetPhysics(),
-                              );
+                              _forEachWorker((worker) => worker.resetPhysics());
                               _audioPlayer?.pause();
                               _seekAudioToFrame(0.0);
                             },
@@ -1590,9 +1600,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
                                 _frameClock.value = frame;
                                 _poseDirty = true;
                               });
-                              _forEachWorker(
-                                (worker) => worker.resetPhysics(),
-                              );
+                              _forEachWorker((worker) => worker.resetPhysics());
                               _seekAudioToFrame(frame);
                             },
                             onSpeedChanged: (s) {

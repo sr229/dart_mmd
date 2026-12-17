@@ -21,6 +21,20 @@ class _NativeMmdComputeWorker implements MmdComputeWorker {
   bool _disposed = false;
   int _modelGeneration = 0;
 
+  /// Messages sent before the isolate answers are queued here and flushed
+  /// in order once [init] receives the worker's send port, so callers may
+  /// configure the worker (model, motions, camera) before calling [init].
+  final List<Map<String, Object?>> _pendingMessages = [];
+
+  void _send(Map<String, Object?> message) {
+    final port = _workerSendPort;
+    if (port == null) {
+      if (!_disposed) _pendingMessages.add(message);
+      return;
+    }
+    port.send(message);
+  }
+
   @override
   bool get isBusy => _busy;
 
@@ -39,6 +53,13 @@ class _NativeMmdComputeWorker implements MmdComputeWorker {
       debugName: 'mmd_compute_worker',
     );
     await _readyCompleter!.future;
+    if (_pendingMessages.isNotEmpty) {
+      final queued = List<Map<String, Object?>>.of(_pendingMessages);
+      _pendingMessages.clear();
+      for (final message in queued) {
+        _send(message);
+      }
+    }
   }
 
   void _handleWorkerMessage(dynamic message) {
@@ -111,10 +132,9 @@ class _NativeMmdComputeWorker implements MmdComputeWorker {
   }) {
     _modelGeneration = generation;
     _busy = false;
-    final port = _workerSendPort;
-    if (port == null || _disposed) return;
+    if (_disposed) return;
 
-    port.send(<String, Object?>{
+    _send(<String, Object?>{
       'type': 'setModel',
       'gen': generation,
       'pmx': TransferableTypedData.fromList([pmxBytes]),
@@ -137,9 +157,8 @@ class _NativeMmdComputeWorker implements MmdComputeWorker {
 
   @override
   void registerMotion(String id, Uint8List vmdBytes) {
-    final port = _workerSendPort;
-    if (port == null || _disposed) return;
-    port.send(<String, Object?>{
+    if (_disposed) return;
+    _send(<String, Object?>{
       'type': 'registerMotion',
       'id': id,
       'vmd': TransferableTypedData.fromList([vmdBytes]),
@@ -148,22 +167,18 @@ class _NativeMmdComputeWorker implements MmdComputeWorker {
 
   @override
   void unregisterMotion(String id) {
-    _workerSendPort?.send(<String, Object?>{
-      'type': 'unregisterMotion',
-      'id': id,
-    });
+    _send(<String, Object?>{'type': 'unregisterMotion', 'id': id});
   }
 
   @override
   void clearMotions() {
-    _workerSendPort?.send(const <String, Object?>{'type': 'clearMotions'});
+    _send(const <String, Object?>{'type': 'clearMotions'});
   }
 
   @override
   void setCameraVmd(Uint8List? vmdBytes) {
-    final port = _workerSendPort;
-    if (port == null || _disposed) return;
-    port.send(<String, Object?>{
+    if (_disposed) return;
+    _send(<String, Object?>{
       'type': 'setCameraVmd',
       'vmd': vmdBytes == null
           ? null
@@ -173,7 +188,7 @@ class _NativeMmdComputeWorker implements MmdComputeWorker {
 
   @override
   void resetPhysics() {
-    _workerSendPort?.send(const <String, Object?>{'type': 'resetPhysics'});
+    _send(const <String, Object?>{'type': 'resetPhysics'});
   }
 
   @override
@@ -183,10 +198,9 @@ class _NativeMmdComputeWorker implements MmdComputeWorker {
     required double deltaSeconds,
     required bool physicsEnabled,
   }) {
-    final port = _workerSendPort;
-    if (_busy || port == null || _disposed) return false;
+    if (_busy || _disposed) return false;
     _busy = true;
-    port.send(<String, Object?>{
+    _send(<String, Object?>{
       'type': 'evaluate',
       'gen': _modelGeneration,
       'motionId': motionId,

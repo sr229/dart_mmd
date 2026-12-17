@@ -1,3 +1,4 @@
+import 'package:dart_mmd_parser/dart_mmd_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mmd_viewer/src/actor_document.dart';
 import 'package:vector_math/vector_math.dart' as vm;
@@ -104,6 +105,61 @@ void main() {
       final doc = ActorDocument();
       doc.addActor(name: 'A');
       expect(doc.framingBounds, isNull);
+    });
+  });
+
+  group('actorTargetsVmdModel', () {
+    PmxModel pmxNamed(String name, {String englishName = ''}) {
+      return PmxModel(
+        header: const PmxHeader(
+          version: 2.1,
+          globals: PmxGlobals(
+            textEncoding: PmxTextEncoding.utf8,
+            additionalUvCount: 0,
+            vertexIndexSize: 2,
+            textureIndexSize: 1,
+            materialIndexSize: 1,
+            boneIndexSize: 1,
+            morphIndexSize: 1,
+            rigidBodyIndexSize: 1,
+          ),
+        ),
+        name: name,
+        englishName: englishName,
+        comment: '',
+        englishComment: '',
+        vertices: const [],
+        faces: const [],
+        textures: const [],
+        materials: const [],
+        bones: const [],
+        morphs: const [],
+        displayFrames: const [],
+        rigidBodies: const [],
+        joints: const [],
+        softBodies: const [],
+      );
+    }
+
+    test('matches the display name when no PMX is attached', () {
+      final actor = Actor(id: 'a', name: 'Miku', generation: 1);
+      expect(actorTargetsVmdModel(actor, '  miku '), isTrue);
+      expect(actorTargetsVmdModel(actor, 'Rin'), isFalse);
+      expect(actorTargetsVmdModel(actor, ''), isFalse);
+    });
+
+    test('matches the PMX name ignoring case and whitespace', () {
+      final actor = Actor(id: 'a', name: 'fallback', generation: 1);
+      actor.model = pmxNamed('Hatsune Miku');
+      expect(actorTargetsVmdModel(actor, 'rin'), isFalse);
+      expect(actorTargetsVmdModel(actor, ' hatsune miku '), isTrue);
+    });
+
+    test('matches the English PMX name', () {
+      final actor = Actor(id: 'a', name: 'fallback', generation: 1);
+      actor.model = pmxNamed('初音ミク', englishName: 'Hatsune Miku');
+      expect(actorTargetsVmdModel(actor, 'hatsune miku'), isTrue);
+      expect(actorTargetsVmdModel(actor, 'rin'), isFalse);
     });
   });
 }
