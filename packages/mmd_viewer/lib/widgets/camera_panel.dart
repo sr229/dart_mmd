@@ -51,24 +51,27 @@ class CameraPanel extends StatelessWidget {
         if (cameraVmd != null)
           Card(
             color: colors.primaryContainer.withValues(alpha: 0.35),
-            child: ListTile(
-              dense: true,
-              leading: const Icon(Icons.videocam, size: 18),
-              title: Text(
-                cameraVmd!.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                '${cameraVmd!.maxFrame}f • '
-                '${cameraVmd!.durationSeconds.toStringAsFixed(1)}s',
-                style: theme.textTheme.labelSmall,
-              ),
-              trailing: IconButton(
-                tooltip: 'Clear camera VMD',
-                visualDensity: VisualDensity.compact,
-                onPressed: onClearCameraVmd,
-                icon: const Icon(Icons.close, size: 16),
+            child: Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                dense: true,
+                leading: const Icon(Icons.videocam, size: 18),
+                title: Text(
+                  cameraVmd!.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${cameraVmd!.maxFrame}f • '
+                  '${cameraVmd!.durationSeconds.toStringAsFixed(1)}s',
+                  style: theme.textTheme.labelSmall,
+                ),
+                trailing: IconButton(
+                  tooltip: 'Clear camera VMD',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onClearCameraVmd,
+                  icon: const Icon(Icons.close, size: 16),
+                ),
               ),
             ),
           )
@@ -111,10 +114,7 @@ class CameraPanel extends StatelessWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'Orbit Distance',
-                      style: theme.textTheme.bodySmall,
-                    ),
+                    Text('Orbit Distance', style: theme.textTheme.bodySmall),
                     Text(
                       orbitDistance.toStringAsFixed(2),
                       style: theme.textTheme.labelMedium,

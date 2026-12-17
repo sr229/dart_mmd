@@ -69,8 +69,7 @@ class ActorPanel extends StatelessWidget {
               actor: actor,
               isSelected: actor.id == selectedId,
               onTap: () => onSelect(actor.id),
-              onToggleVisible: () =>
-                  onSetVisible(actor.id, !actor.visible),
+              onToggleVisible: () => onSetVisible(actor.id, !actor.visible),
             ),
             if (actor.id == selectedId)
               _ActorDetails(
@@ -118,38 +117,43 @@ class _ActorTile extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(Studio.radius),
         side: BorderSide(
-          color: isSelected ? Studio.accent.withValues(alpha: 0.5) : Studio.hairline,
+          color: isSelected
+              ? Studio.accent.withValues(alpha: 0.5)
+              : Studio.hairline,
         ),
       ),
-      child: ListTile(
-        dense: true,
-        onTap: onTap,
-        leading: Icon(
-          isDancer ? Icons.person : Icons.landscape,
-          size: 18,
-          color: isDancer ? null : colors.onSurfaceVariant,
-        ),
-        title: Text(
-          actor.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: actor.visible ? null : colors.onSurfaceVariant,
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          dense: true,
+          onTap: onTap,
+          leading: Icon(
+            isDancer ? Icons.person : Icons.landscape,
+            size: 18,
+            color: isDancer ? null : colors.onSurfaceVariant,
           ),
-        ),
-        subtitle: Text(
-          '${actor.role.label} • $subtitle',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelSmall,
-        ),
-        trailing: IconButton(
-          tooltip: actor.visible ? 'Hide actor' : 'Show actor',
-          visualDensity: VisualDensity.compact,
-          onPressed: onToggleVisible,
-          icon: Icon(
-            actor.visible ? Icons.visibility : Icons.visibility_off,
-            size: 16,
+          title: Text(
+            actor.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: actor.visible ? null : colors.onSurfaceVariant,
+            ),
+          ),
+          subtitle: Text(
+            '${actor.role.label} • $subtitle',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall,
+          ),
+          trailing: IconButton(
+            tooltip: actor.visible ? 'Hide actor' : 'Show actor',
+            visualDensity: VisualDensity.compact,
+            onPressed: onToggleVisible,
+            icon: Icon(
+              actor.visible ? Icons.visibility : Icons.visibility_off,
+              size: 16,
+            ),
           ),
         ),
       ),
@@ -194,8 +198,7 @@ class _ActorDetails extends StatelessWidget {
             runSpacing: 4,
             children: [
               StatChip('${actor.materialCount} mats'),
-              if (actor.hasPhysics)
-                StatChip('${actor.rigidBodyCount} bodies'),
+              if (actor.hasPhysics) StatChip('${actor.rigidBodyCount} bodies'),
               if (actor.textureStatus != null) StatChip(actor.textureStatus!),
             ],
           ),
@@ -216,27 +219,33 @@ class _ActorDetails extends StatelessWidget {
                 ),
             ],
           ),
-          SwitchListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              isBackdrop
-                  ? 'Physics (off for backdrops)'
-                  : 'Physics (${actor.rigidBodyCount} bodies)',
-              style: theme.textTheme.bodySmall,
+          Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                isBackdrop
+                    ? 'Physics (off for backdrops)'
+                    : 'Physics (${actor.rigidBodyCount} bodies)',
+                style: theme.textTheme.bodySmall,
+              ),
+              value: actor.physicsEnabled,
+              onChanged: isBackdrop || !actor.hasPhysics ? null : onSetPhysics,
             ),
-            value: actor.physicsEnabled,
-            onChanged: isBackdrop || !actor.hasPhysics ? null : onSetPhysics,
           ),
-          SwitchListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              'Texture Alpha Cutout',
-              style: theme.textTheme.bodySmall,
+          Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                'Texture Alpha Cutout',
+                style: theme.textTheme.bodySmall,
+              ),
+              value: actor.useTextureAlpha,
+              onChanged: onSetTextureAlpha,
             ),
-            value: actor.useTextureAlpha,
-            onChanged: onSetTextureAlpha,
           ),
           Align(
             alignment: Alignment.centerRight,

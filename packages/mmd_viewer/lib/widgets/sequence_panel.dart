@@ -149,67 +149,72 @@ class _SequenceTile extends StatelessWidget {
           ? colors.primaryContainer.withValues(alpha: 0.45)
           : colors.surfaceContainer,
       margin: const EdgeInsets.only(bottom: 6),
-      child: ListTile(
-        dense: true,
-        onTap: onTap,
-        leading: CircleAvatar(
-          radius: 12,
-          backgroundColor: isActive
-              ? colors.primary
-              : colors.surfaceContainerHighest,
-          child: Text(
-            '${index + 1}',
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: isActive ? colors.onPrimary : colors.onSurface,
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          dense: true,
+          onTap: onTap,
+          leading: CircleAvatar(
+            radius: 12,
+            backgroundColor: isActive
+                ? colors.primary
+                : colors.surfaceContainerHighest,
+            child: Text(
+              '${index + 1}',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: isActive ? colors.onPrimary : colors.onSurface,
+              ),
             ),
           ),
-        ),
-        title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text(
-          tags.join(' • '),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelSmall,
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: item.audio == null ? 'Attach audio' : 'Replace audio',
-              visualDensity: VisualDensity.compact,
-              onPressed: onAttachAudio,
-              color: item.audio != null ? colors.primary : null,
-              icon: Icon(
-                item.audio != null ? Icons.music_note : Icons.music_note_outlined,
-                size: 16,
-              ),
-            ),
-            if (onRemoveAudio != null)
+          title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            tags.join(' • '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall,
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               IconButton(
-                tooltip: 'Detach audio',
+                tooltip: item.audio == null ? 'Attach audio' : 'Replace audio',
                 visualDensity: VisualDensity.compact,
-                onPressed: onRemoveAudio,
-                icon: const Icon(Icons.music_off, size: 16),
+                onPressed: onAttachAudio,
+                color: item.audio != null ? colors.primary : null,
+                icon: Icon(
+                  item.audio != null
+                      ? Icons.music_note
+                      : Icons.music_note_outlined,
+                  size: 16,
+                ),
               ),
-            IconButton(
-              tooltip: 'Move up',
-              visualDensity: VisualDensity.compact,
-              onPressed: onMoveUp,
-              icon: const Icon(Icons.arrow_upward, size: 16),
-            ),
-            IconButton(
-              tooltip: 'Move down',
-              visualDensity: VisualDensity.compact,
-              onPressed: onMoveDown,
-              icon: const Icon(Icons.arrow_downward, size: 16),
-            ),
-            IconButton(
-              tooltip: 'Remove',
-              visualDensity: VisualDensity.compact,
-              onPressed: onRemove,
-              icon: const Icon(Icons.close, size: 16),
-            ),
-          ],
+              if (onRemoveAudio != null)
+                IconButton(
+                  tooltip: 'Detach audio',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onRemoveAudio,
+                  icon: const Icon(Icons.music_off, size: 16),
+                ),
+              IconButton(
+                tooltip: 'Move up',
+                visualDensity: VisualDensity.compact,
+                onPressed: onMoveUp,
+                icon: const Icon(Icons.arrow_upward, size: 16),
+              ),
+              IconButton(
+                tooltip: 'Move down',
+                visualDensity: VisualDensity.compact,
+                onPressed: onMoveDown,
+                icon: const Icon(Icons.arrow_downward, size: 16),
+              ),
+              IconButton(
+                tooltip: 'Remove',
+                visualDensity: VisualDensity.compact,
+                onPressed: onRemove,
+                icon: const Icon(Icons.close, size: 16),
+              ),
+            ],
+          ),
         ),
       ),
     );
