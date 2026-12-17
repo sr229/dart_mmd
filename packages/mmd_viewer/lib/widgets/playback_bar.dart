@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../mmd_animator.dart';
@@ -9,7 +10,7 @@ class PlaybackBar extends StatelessWidget {
     super.key,
     required this.hasMotion,
     required this.isPlaying,
-    required this.currentFrame,
+    required this.frameClock,
     required this.maxFrame,
     required this.speed,
     required this.loopMode,
@@ -33,7 +34,7 @@ class PlaybackBar extends StatelessWidget {
 
   final bool hasMotion;
   final bool isPlaying;
-  final double currentFrame;
+  final ValueListenable<double> frameClock;
   final int maxFrame;
   final double speed;
   final MmdLoopMode loopMode;
@@ -81,7 +82,7 @@ class PlaybackBar extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final effectiveMax = maxFrame > 0 ? maxFrame.toDouble() : 1.0;
-    final clampedFrame = currentFrame.clamp(0.0, effectiveMax);
+    final clampedFrame = frameClock.value.clamp(0.0, effectiveMax);
 
     // Floating transport pill: rounded, hairline-bordered, and slightly
     // translucent so the viewport reads through behind it.

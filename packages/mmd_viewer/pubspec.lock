@@ -548,6 +548,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.1"
+  rapier_physics:
+    dependency: "direct main"
+    description:
+      name: rapier_physics
+      sha256: ac6c3ba92a07f9ab273ba5c0e7aa33c46bfd0273470cf90569339afcd1cbc93f
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.7.0"
   record_use:
     dependency: transitive
     description:
