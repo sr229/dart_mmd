@@ -43,12 +43,17 @@ class MmdSequenceItem {
     required this.name,
     required this.vmd,
     this.audio,
+    this.bytes,
   }) : sampler = VmdSampler(vmd),
        maxFrame = _computeMaxFrame(vmd);
 
   final String id;
   final String name;
   final VmdModel vmd;
+
+  /// Raw VMD file bytes, kept so a newly added actor's worker can
+  /// re-register this motion without re-reading the file.
+  final Uint8List? bytes;
   final VmdSampler sampler;
   final int maxFrame;
   MmdAudioTrack? audio;

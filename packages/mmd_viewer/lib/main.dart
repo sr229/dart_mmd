@@ -18,9 +18,14 @@ import 'mmd_bundle.dart';
 import 'mmd_compute_worker.dart';
 import 'orbit_camera.dart';
 import 'pmx_to_scene.dart';
+import 'src/actor_document.dart';
+import 'src/studio_theme.dart';
+import 'widgets/actor_panel.dart';
 import 'widgets/camera_hud.dart';
-import 'widgets/inspector_panel.dart';
+import 'widgets/camera_panel.dart';
+import 'widgets/panel_host.dart';
 import 'widgets/playback_bar.dart';
+import 'widgets/sequence_panel.dart';
 
 void main() {
   runApp(const MmdViewerApp());
@@ -34,13 +39,7 @@ class MmdViewerApp extends StatelessWidget {
     return MaterialApp(
       title: 'MMD Studio Viewer',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.cyan,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: buildStudioTheme(),
       home: const MmdViewerPage(),
     );
   }
@@ -54,8 +53,6 @@ class MmdViewerPage extends StatefulWidget {
 }
 
 class _MmdViewerPageState extends State<MmdViewerPage> {
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-
   fscene.Scene? _scene;
   fscene.PerspectiveCamera? _camera;
   Future<void>? _sceneInitFuture;
@@ -69,20 +66,14 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   Offset? _lastSecondaryPanPos;
   String? _sceneError;
 
-  PmxSceneResult? _sceneResult;
-  PmxModel? _pmxModel;
-  String? _textureStatus;
-  bool _useTextureAlpha = false;
-  bool _physicsEnabled = true;
-  List<PmxSubmesh> _submeshes = const [];
-  vm.Aabb3? _modelBounds;
-  int _modelGeneration = 0;
-
-  final MmdComputeWorker _worker = MmdComputeWorker.create();
-  StreamSubscription<MmdFrameResult>? _workerSub;
-  bool _workerReady = false;
+  /// Scene document: every loaded actor plus selection state. Each actor owns
+  /// its own compute worker; only the primary actor's camera track drives the
+  /// viewport camera.
+  final ActorDocument _actors = ActorDocument();
+  final Map<String, StreamSubscription<MmdFrameResult>> _actorSubs = {};
+  Uint8List? _cameraVmdBytes;
   double _accumulatedWorkerDt = 0.0;
-  MmdFrameResult? _pendingWorkerFrame;
+  final Map<String, MmdFrameResult> _pendingWorkerFrames = {};
 
   final List<MmdSequenceItem> _sequence = [];
   int _activeSequenceIndex = -1;
@@ -118,7 +109,8 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   bool _autoOrbit = false;
   bool _followVmdCamera = false;
   double _fovDegrees = 45.0;
-  bool _showInspector = true;
+  StudioPanelKind? _openPanel;
+  double _panelWidth = Studio.panelWidth;
   bool _isLoading = false;
 
   AudioPlayer? _audioPlayer;
@@ -161,19 +153,8 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       (_) => _onTick(),
     );
     _initAudio();
-    _initWorker();
     _sceneInitFuture = _initScene();
     _tryLoadExampleModel();
-  }
-
-  Future<void> _initWorker() async {
-    _workerSub = _worker.results.listen(_handleWorkerFrame);
-    try {
-      await _worker.init();
-      _workerReady = true;
-    } catch (_) {
-      // Ignore if disposed before init completes.
-    }
   }
 
   void _initAudio() {
@@ -192,20 +173,21 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   void dispose() {
     _loopTimer?.cancel();
     _clockWatch.stop();
-    _workerSub?.cancel();
-    _worker.dispose();
+    for (final sub in _actorSubs.values) {
+      sub.cancel();
+    }
+    _actorSubs.clear();
+    for (final actor in _actors.actors) {
+      actor.worker?.dispose();
+      actor.sceneResult?.detach();
+    }
     _audioPositionSub?.cancel();
     _audioPlayer?.dispose();
     _frameClock.dispose();
     _perfLine.dispose();
     final scene = _scene;
-    final sceneResult = _sceneResult;
     _scene = null;
     _camera = null;
-    _sceneResult = null;
-    if (sceneResult != null) {
-      sceneResult.detach();
-    }
     scene?.dispose();
     super.dispose();
   }
@@ -367,7 +349,8 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         vmd: vmd,
       );
       if (!mounted) return false;
-      _worker.setCameraVmd(bytes);
+      _cameraVmdBytes = bytes;
+      _forEachWorker((worker) => worker.setCameraVmd(bytes));
       setState(() {
         _cameraVmd = item;
         _setFollowVmdCamera(true);
@@ -574,33 +557,54 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         );
         return;
       }
+      if (!_actors.canAddActor) {
+        _showMessage(
+          'Actor limit reached (${_actors.maxActors} actors)',
+          isError: true,
+        );
+        return;
+      }
 
       final model = PmxModel.parse(bytes);
+      final name = model.name.isNotEmpty ? model.name : label;
+      final actor = _actors.addActor(name: name);
+      if (actor == null) {
+        _showMessage(
+          'Actor limit reached (${_actors.maxActors} actors)',
+          isError: true,
+        );
+        return;
+      }
+
       final converter = PmxSceneConverter(
         resolveTexture: resolver?.resolve,
-        useTextureAlpha: _useTextureAlpha,
+        useTextureAlpha: actor.useTextureAlpha,
       );
       final result = await converter.toFlutterScene(model, scene: scene);
       if (!mounted) {
         result.detach();
+        _actors.removeActor(actor.id);
         return;
       }
 
-      final previous = _sceneResult;
-      _sceneResult = result;
-      if (previous != null) {
-        previous.detach();
-      }
+      actor.model = model;
+      actor.sceneResult = result;
+      actor.submeshes = result.submeshes;
+      actor.bounds = result.bounds;
+      actor.textureStatus =
+          resolver != null && resolver.totalRequested > 0
+              ? '${resolver.resolvedCount}/${resolver.totalRequested} tex'
+              : (model.textures.isNotEmpty && kIsWeb && resolver == null)
+              ? '0/${model.textures.length} tex (use ZIP)'
+              : null;
 
-      final texStatus = resolver != null && resolver.totalRequested > 0
-          ? '${resolver.resolvedCount}/${resolver.totalRequested} tex'
-          : (model.textures.isNotEmpty && kIsWeb && resolver == null)
-          ? '0/${model.textures.length} tex (use ZIP)'
-          : null;
-
-      final generation = ++_modelGeneration;
-      _worker.setModel(
-        generation: generation,
+      final worker = MmdComputeWorker.create();
+      actor.worker = worker;
+      _actorSubs[actor.id] = worker.results.listen(
+        (res) => _handleWorkerFrame(actor, res),
+      );
+      worker.setModel(
+        generation: actor.generation,
         pmxBytes: bytes,
         submeshes: [
           for (final s in result.submeshes)
@@ -617,21 +621,108 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
             ),
         ],
       );
+      // Bring the new actor up to date with the current playlist and camera.
+      for (final item in _sequence) {
+        final motionBytes = item.bytes;
+        if (motionBytes != null) {
+          worker.registerMotion(item.id, motionBytes);
+        }
+      }
+      final camBytes = _cameraVmdBytes;
+      if (camBytes != null) {
+        worker.setCameraVmd(camBytes);
+      }
+      unawaited(_initActorWorker(actor));
 
-      setState(() {
-        _pmxModel = model;
-        _textureStatus = texStatus;
-        _submeshes = result.submeshes;
-        _modelBounds = result.bounds;
-        _poseDirty = true;
-      });
+      setState(() => _poseDirty = true);
       _resetCameraToModel();
-      _showMessage('Loaded PMX: ${model.name.isNotEmpty ? model.name : label}');
+      _showMessage('Loaded PMX: $name');
     } catch (e) {
       _showMessage('Failed to parse PMX ($label): $e', isError: true);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _initActorWorker(Actor actor) async {
+    final worker = actor.worker;
+    if (worker == null) return;
+    try {
+      await worker.init();
+      if (!mounted) return;
+      actor.workerReady = true;
+      setState(() => _poseDirty = true);
+    } catch (_) {
+      // Ignore if disposed before init completes.
+    }
+  }
+
+  void _removeActor(String id) {
+    final actor = _actors.actorById(id);
+    if (actor == null) return;
+    final name = actor.name;
+    _actorSubs.remove(id)?.cancel();
+    actor.worker?.dispose();
+    actor.worker = null;
+    actor.sceneResult?.detach();
+    actor.sceneResult = null;
+    _actors.removeActor(id);
+    setState(() => _poseDirty = true);
+    _resetCameraToModel();
+    _showMessage('Removed actor: $name');
+  }
+
+  void _setActorVisible(Actor actor, bool visible) {
+    _actors.setVisible(actor.id, visible);
+    final scene = _scene;
+    if (scene != null) {
+      for (final s in actor.submeshes) {
+        if (visible) {
+          if (s.node.parent == null) scene.add(s.node);
+        } else {
+          s.node.parent?.remove(s.node);
+        }
+      }
+    }
+    setState(() => _poseDirty = true);
+  }
+
+  void _setActorPhysics(Actor actor, bool enabled) {
+    _actors.setPhysicsEnabled(actor.id, enabled);
+    actor.worker?.resetPhysics();
+    setState(() => _poseDirty = true);
+  }
+
+  void _setActorTextureAlpha(Actor actor, bool enabled) {
+    _actors.setTextureAlpha(actor.id, enabled);
+    for (final s in actor.submeshes) {
+      s.setUseTextureAlpha(enabled);
+    }
+  }
+
+  void _setActorRole(Actor actor, ActorRole role) {
+    final wasBackdrop = actor.role == ActorRole.backdrop;
+    _actors.setRole(actor.id, role);
+    if (role == ActorRole.backdrop && !wasBackdrop) {
+      actor.worker?.resetPhysics();
+    }
+    setState(() => _poseDirty = true);
+  }
+
+  void _clearCameraVmd() {
+    _cameraVmdBytes = null;
+    _forEachWorker((worker) => worker.setCameraVmd(null));
+    setState(() {
+      _cameraVmd = null;
+      if (!(_activeItem?.hasCamera ?? false)) {
+        _setFollowVmdCamera(false);
+      }
+      _poseDirty = true;
+    });
+  }
+
+  void _togglePanel(StudioPanelKind kind) {
+    setState(() => _openPanel = _openPanel == kind ? null : kind);
   }
 
   MmdAudioTrack? _findMatchingAudioInZip(
@@ -677,13 +768,15 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         name: name,
         vmd: vmd,
         audio: audio,
+        bytes: bytes,
       );
       if (!mounted) return false;
 
       // Camera-only VMDs automatically attach to the dedicated Camera VMD slot
       // so they play simultaneously with bone/morph motion VMDs.
       if (item.isCameraOnly) {
-        _worker.setCameraVmd(bytes);
+        _cameraVmdBytes = bytes;
+        _forEachWorker((worker) => worker.setCameraVmd(bytes));
         setState(() {
           _cameraVmd = item;
           _setFollowVmdCamera(true);
@@ -695,7 +788,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         return true;
       }
 
-      _worker.registerMotion(item.id, bytes);
+      _forEachWorker((worker) => worker.registerMotion(item.id, bytes));
       final wasEmpty = _activeSequenceIndex < 0;
       setState(() {
         _sequence.add(item);
@@ -752,7 +845,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
   void _resetCameraToModel() {
     setState(() => _setFollowVmdCamera(false));
-    final bounds = _modelBounds;
+    final bounds = _actors.framingBounds;
     if (bounds != null) {
       _orbitController.frame(bounds, margin: 1.4, fovDegrees: _fovDegrees);
     } else {
@@ -765,7 +858,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
   void _applyCameraPreset(CameraPreset preset) {
     setState(() => _setFollowVmdCamera(false));
-    final bounds = _modelBounds;
+    final bounds = _actors.framingBounds;
     if (bounds != null) {
       _orbitController.frame(bounds, margin: 1.4, fovDegrees: _fovDegrees);
     }
@@ -831,18 +924,21 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       }
     }
 
-    // Apply at most one completed worker frame per tick. flutter_scene
-    // uploads are plain CPU buffer writes, so this stays synchronous and
-    // cheap enough for the UI thread.
-    final pending = _pendingWorkerFrame;
-    if (pending != null) {
-      _pendingWorkerFrame = null;
-      _applyWorkerFrame(pending);
+    // Apply completed worker frames, at most one per actor per tick.
+    // flutter_scene uploads are plain CPU buffer writes, so this stays
+    // synchronous and cheap enough for the UI thread.
+    if (_pendingWorkerFrames.isNotEmpty) {
+      final pending = Map<String, MmdFrameResult>.of(_pendingWorkerFrames);
+      _pendingWorkerFrames.clear();
+      for (final entry in pending.entries) {
+        final actor = _actors.actorById(entry.key);
+        if (actor != null) _applyWorkerFrame(actor, entry.value);
+      }
     }
 
-    // Dispatch a non-blocking frame evaluation to the background worker isolate
-    // whenever it is idle. The UI isolate returns immediately (< 0.05 ms).
-    if (_workerReady && (_poseDirty || _isPlaying) && !_worker.isBusy) {
+    // Dispatch a non-blocking frame evaluation to every idle actor worker.
+    // The UI isolate returns immediately (< 0.05 ms per worker).
+    if (_poseDirty || _isPlaying) {
       if (_activeItem == null && _cameraVmd == null) {
         _poseDirty = false;
         _resetSubmeshesToBindPose();
@@ -850,12 +946,17 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
         final dt = _isPlaying ? _accumulatedWorkerDt : 0.0;
         _accumulatedWorkerDt = 0.0;
         _poseDirty = false;
-        _worker.requestFrame(
-          motionId: _activeItem?.id,
-          frame: _currentFrame,
-          deltaSeconds: dt,
-          physicsEnabled: _physicsEnabled,
-        );
+        for (final actor in _actors.actors) {
+          if (!actor.visible || !actor.workerReady) continue;
+          final worker = actor.worker;
+          if (worker == null || worker.isBusy) continue;
+          worker.requestFrame(
+            motionId: _activeItem?.id,
+            frame: _currentFrame,
+            deltaSeconds: dt,
+            physicsEnabled: actor.physicsEnabled,
+          );
+        }
       }
     }
 
@@ -872,18 +973,28 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
   }
 
   void _resetSubmeshesToBindPose() {
-    for (final s in _submeshes) {
-      s.resetToBindPose();
+    for (final actor in _actors.actors) {
+      for (final s in actor.submeshes) {
+        s.resetToBindPose();
+      }
     }
   }
 
-  void _handleWorkerFrame(MmdFrameResult res) {
-    if (!mounted || res.modelGeneration != _modelGeneration) return;
-    _pendingWorkerFrame = res;
+  void _forEachWorker(void Function(MmdComputeWorker worker) action) {
+    for (final actor in _actors.actors) {
+      final worker = actor.worker;
+      if (worker != null) action(worker);
+    }
   }
 
-  void _applyWorkerFrame(MmdFrameResult res) {
-    if (!mounted || res.modelGeneration != _modelGeneration) return;
+  void _handleWorkerFrame(Actor actor, MmdFrameResult res) {
+    if (!mounted || res.modelGeneration != actor.generation) return;
+    _pendingWorkerFrames[actor.id] = res;
+  }
+
+  void _applyWorkerFrame(Actor actor, MmdFrameResult res) {
+    if (!mounted || res.modelGeneration != actor.generation) return;
+    final submeshes = actor.submeshes;
 
     _perfVmdUs = res.vmdMicros;
     _perfMorphUs = res.morphMicros;
@@ -895,9 +1006,9 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       ..reset()
       ..start();
 
-    final count = math.min(res.positions.length, _submeshes.length);
+    final count = math.min(res.positions.length, submeshes.length);
     for (var i = 0; i < count; i++) {
-      final s = _submeshes[i];
+      final s = submeshes[i];
       s.uploadPositions(res.positions[i]);
       if (i < res.normals.length) {
         s.uploadNormals(res.normals[i]);
@@ -906,17 +1017,17 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
     for (final entry in res.uvUpdates.entries) {
       final idx = entry.key;
-      if (idx >= 0 && idx < _submeshes.length) {
-        _submeshes[idx].uploadTexCoords(entry.value);
+      if (idx >= 0 && idx < submeshes.length) {
+        submeshes[idx].uploadTexCoords(entry.value);
       }
     }
 
     final matColors = res.materialColors;
     if (matColors != null) {
-      for (var i = 0; i < _submeshes.length; i++) {
+      for (var i = 0; i < submeshes.length; i++) {
         final o = i * 4;
         if (o + 3 >= matColors.length) break;
-        final s = _submeshes[i];
+        final s = submeshes[i];
         s.applyMaterialColor(
           matColors[o],
           matColors[o + 1],
@@ -926,7 +1037,8 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       }
     }
 
-    final cam = res.camera;
+    // Only the primary actor's camera track drives the viewport camera.
+    final cam = identical(actor, _actors.primary) ? res.camera : null;
     final camera = _camera;
     if (_followVmdCamera && cam != null && cam.length >= 10 && camera != null) {
       camera.position.setValues(cam[0], cam[1], cam[2]);
@@ -943,7 +1055,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
   String _formatPerfLine(int windowMs) {
     final fps = (_perfTicks * 1000 / windowMs).toStringAsFixed(1);
-    if (_pmxModel == null) return '$fps f/s · no model';
+    if (_actors.isEmpty) return '$fps f/s · no model';
     String ms(int us) => '${(us / 1000).toStringAsFixed(1)}ms';
     return '$fps f/s · ui upload ${ms(_perfUploadUs)} · worker '
         'vmd ${ms(_perfVmdUs)} morph ${ms(_perfMorphUs)} '
@@ -1070,7 +1182,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       }
       _poseDirty = true;
     });
-    _worker.resetPhysics();
+    _forEachWorker((worker) => worker.resetPhysics());
     _prepareActiveAudio(autoPlay: _isPlaying);
   }
 
@@ -1089,7 +1201,7 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
 
   void _removeSequenceItem(int index) {
     final removedId = _sequence[index].id;
-    _worker.unregisterMotion(removedId);
+    _forEachWorker((worker) => worker.unregisterMotion(removedId));
     setState(() {
       _sequence.removeAt(index);
       if (_sequence.isEmpty) {
@@ -1103,12 +1215,12 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
       }
       _poseDirty = true;
     });
-    _worker.resetPhysics();
+    _forEachWorker((worker) => worker.resetPhysics());
     _prepareActiveAudio(autoPlay: _isPlaying);
   }
 
   void _clearSequence() {
-    _worker.clearMotions();
+    _forEachWorker((worker) => worker.clearMotions());
     setState(() {
       _sequence.clear();
       _activeSequenceIndex = -1;
@@ -1120,364 +1232,402 @@ class _MmdViewerPageState extends State<MmdViewerPage> {
     _prepareActiveAudio(autoPlay: false);
   }
 
-  void _toggleTextureAlpha(bool enabled) {
-    setState(() => _useTextureAlpha = enabled);
-    for (final s in _submeshes) {
-      s.setUseTextureAlpha(enabled);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.sizeOf(context).width >= 880;
+    final size = MediaQuery.sizeOf(context);
+    final isWide = size.width >= 880;
     final active = _activeItem;
+    final openPanel = _openPanel;
+    final panelInset = openPanel != null && isWide ? _panelWidth : 0.0;
 
-    final inspector = InspectorPanel(
-      pmxModel: _pmxModel,
-      textureStatus: _textureStatus,
-      useTextureAlpha: _useTextureAlpha,
-      physicsEnabled: _physicsEnabled,
-      sequence: _sequence,
-      activeSequenceIndex: _activeSequenceIndex,
-      cameraVmd: _cameraVmd,
-      fovDegrees: _fovDegrees,
-      orbitDistance: _orbitController.distance,
-      onUploadPmx: _pickPmxOrZipFile,
-      onToggleTextureAlpha: _toggleTextureAlpha,
-      onTogglePhysics: (enabled) => setState(() {
-        _physicsEnabled = enabled;
-        _worker.resetPhysics();
-        _poseDirty = true;
-      }),
-      onAddVmds: _pickVmdFiles,
-      onUploadCameraVmd: _pickCameraVmdFile,
-      onClearCameraVmd: () {
-        _worker.setCameraVmd(null);
-        setState(() {
-          _cameraVmd = null;
-          if (!(_activeItem?.hasCamera ?? false)) {
-            _setFollowVmdCamera(false);
-          }
-          _poseDirty = true;
-        });
-      },
-      onSelectSequenceItem: _selectSequenceItem,
-      onAttachAudioToItem: _pickAudioForItem,
-      onRemoveAudioFromItem: (idx) {
-        if (idx < 0 || idx >= _sequence.length) return;
-        setState(() {
-          _sequence[idx].audio = null;
+    final Widget? panel = switch (openPanel) {
+      StudioPanelKind.actors => ActorPanel(
+        actors: _actors.actors,
+        selectedId: _actors.selectedId,
+        maxActors: _actors.maxActors,
+        onAddModel: _pickPmxOrZipFile,
+        onSelect: (id) => setState(() => _actors.select(id)),
+        onRemove: _removeActor,
+        onSetRole: (id, role) {
+          final actor = _actors.actorById(id);
+          if (actor != null) _setActorRole(actor, role);
+        },
+        onSetVisible: (id, visible) {
+          final actor = _actors.actorById(id);
+          if (actor != null) _setActorVisible(actor, visible);
+        },
+        onSetPhysics: (id, enabled) {
+          final actor = _actors.actorById(id);
+          if (actor != null) _setActorPhysics(actor, enabled);
+        },
+        onSetTextureAlpha: (id, enabled) {
+          final actor = _actors.actorById(id);
+          if (actor != null) _setActorTextureAlpha(actor, enabled);
+        },
+      ),
+      StudioPanelKind.sequence => SequencePanel(
+        sequence: _sequence,
+        activeSequenceIndex: _activeSequenceIndex,
+        onAddVmds: _pickVmdFiles,
+        onSelectSequenceItem: _selectSequenceItem,
+        onAttachAudioToItem: _pickAudioForItem,
+        onRemoveAudioFromItem: (idx) {
+          if (idx < 0 || idx >= _sequence.length) return;
+          setState(() {
+            _sequence[idx].audio = null;
+            if (idx == _activeSequenceIndex) {
+              _loadedAudioKey = null;
+            }
+          });
           if (idx == _activeSequenceIndex) {
-            _loadedAudioKey = null;
+            _prepareActiveAudio(autoPlay: false);
           }
-        });
-        if (idx == _activeSequenceIndex) {
-          _prepareActiveAudio(autoPlay: false);
-        }
-      },
-      onAudioOffsetChanged: (idx, offsetMs) {
-        if (idx < 0 || idx >= _sequence.length) return;
-        setState(() => _sequence[idx].audio?.offsetMs = offsetMs);
-        if (idx == _activeSequenceIndex) {
-          _seekAudioToFrame(_currentFrame);
-        }
-      },
-      onMoveSequenceItem: _moveSequenceItem,
-      onRemoveSequenceItem: _removeSequenceItem,
-      onClearSequence: _clearSequence,
-      onFovChanged: (deg) {
-        setState(() {
-          _fovDegrees = deg;
-          _cameraDirty = true;
-        });
-      },
-      onResetCamera: _resetCameraToModel,
-    );
+        },
+        onAudioOffsetChanged: (idx, offsetMs) {
+          if (idx < 0 || idx >= _sequence.length) return;
+          setState(() => _sequence[idx].audio?.offsetMs = offsetMs);
+          if (idx == _activeSequenceIndex) {
+            _seekAudioToFrame(_currentFrame);
+          }
+        },
+        onMoveSequenceItem: _moveSequenceItem,
+        onRemoveSequenceItem: _removeSequenceItem,
+        onClearSequence: _clearSequence,
+      ),
+      StudioPanelKind.camera => CameraPanel(
+        cameraVmd: _cameraVmd,
+        fovDegrees: _fovDegrees,
+        orbitDistance: _orbitController.distance,
+        onUploadCameraVmd: _pickCameraVmdFile,
+        onClearCameraVmd: _clearCameraVmd,
+        onResetCamera: _resetCameraToModel,
+        onFovChanged: (deg) {
+          setState(() {
+            _fovDegrees = deg;
+            _cameraDirty = true;
+          });
+        },
+      ),
+      null => null,
+    };
 
     return Scaffold(
-      key: _scaffoldKey,
-      appBar: AppBar(
-        title: const Text('MMD Studio Viewer'),
-        actions: [
-          FilledButton.tonalIcon(
-            onPressed: _pickAnyMmdFiles,
-            icon: const Icon(Icons.upload_file, size: 18),
-            label: const Text('Upload ZIP / PMX / VMD'),
-          ),
-          const SizedBox(width: 8),
-          IconButton(
-            tooltip: isWide ? 'Toggle Inspector' : 'Open Inspector',
-            icon: Icon(
-              isWide
-                  ? (_showInspector ? Icons.view_sidebar : Icons.menu_open)
-                  : Icons.tune,
-            ),
-            onPressed: () {
-              if (isWide) {
-                setState(() => _showInspector = !_showInspector);
-              } else {
-                _scaffoldKey.currentState?.openEndDrawer();
-              }
-            },
-          ),
-          const SizedBox(width: 4),
-        ],
-      ),
-      endDrawer: isWide ? null : Drawer(child: SafeArea(child: inspector)),
-      body: Column(
+      body: Stack(
+        fit: StackFit.expand,
         children: [
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (_scene != null && _camera != null)
-                        Listener(
-                          onPointerSignal: (event) {
-                            if (_followVmdCamera) return;
-                            if (event is PointerScrollEvent) {
-                              _orbitController.dollyBy(
-                                -event.scrollDelta.dy * 0.015,
-                              );
-                              _cameraDirty = true;
-                            }
-                          },
-                          onPointerDown: (event) {
-                            if (_followVmdCamera) return;
-                            final isPanButton =
-                                (event.buttons &
-                                    (kSecondaryMouseButton |
-                                        kMiddleMouseButton)) !=
-                                0;
-                            if (isPanButton) {
-                              _lastSecondaryPanPos = event.localPosition;
-                            }
-                          },
-                          onPointerMove: (event) {
-                            if (_followVmdCamera) return;
-                            final prev = _lastSecondaryPanPos;
-                            if (prev != null) {
-                              final delta = event.localPosition - prev;
-                              _lastSecondaryPanPos = event.localPosition;
-                              _orbitController.panBy(delta.dx, delta.dy);
-                              _cameraDirty = true;
-                            }
-                          },
-                          onPointerUp: (_) => _lastSecondaryPanPos = null,
-                          onPointerCancel: (_) =>
-                              _lastSecondaryPanPos = null,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onScaleStart: (_) => _lastScaleValue = 1.0,
-                            onScaleUpdate: (details) {
-                              if (_followVmdCamera) return;
-                              if (_lastSecondaryPanPos != null) return;
-                              if (details.pointerCount >= 2) {
-                                final scaleDelta =
-                                    details.scale - _lastScaleValue;
-                                _lastScaleValue = details.scale;
-                                if (scaleDelta.abs() > 1e-4) {
-                                  _orbitController.dollyBy(
-                                    scaleDelta * 8.0,
-                                  );
-                                }
-                                _orbitController.panBy(
-                                  details.focalPointDelta.dx,
-                                  details.focalPointDelta.dy,
-                                );
-                              } else {
-                                _orbitController.orbitBy(
-                                  -details.focalPointDelta.dx * 0.008,
-                                  details.focalPointDelta.dy * 0.008,
-                                );
-                              }
-                              _cameraDirty = true;
-                            },
-                            child: ColoredBox(
-                              // The scene clears to transparent; this dark
-                              // backdrop replaces the old Filament background
-                              // color (#14171C).
-                              color: const Color(0xFF14171C),
-                              child: fscene.SceneView(
-                                _scene!,
-                                camera: _camera,
-                              ),
-                            ),
-                          ),
-                        )
-                      else
-                        Container(
-                          color: Theme.of(context).colorScheme.surface,
-                          alignment: Alignment.bottomCenter,
-                          padding: const EdgeInsets.all(16),
-                          child: Text(
-                            _sceneError ?? 'Initializing 3D viewport...',
-                            style: Theme.of(context).textTheme.labelSmall,
-                          ),
+          // --- Viewport layer: the 3D scene fills the window. ---
+          if (_scene != null && _camera != null)
+            Listener(
+              onPointerSignal: (event) {
+                if (_followVmdCamera) return;
+                if (event is PointerScrollEvent) {
+                  _orbitController.dollyBy(-event.scrollDelta.dy * 0.015);
+                  _cameraDirty = true;
+                }
+              },
+              onPointerDown: (event) {
+                if (_followVmdCamera) return;
+                final isPanButton =
+                    (event.buttons &
+                        (kSecondaryMouseButton | kMiddleMouseButton)) !=
+                    0;
+                if (isPanButton) {
+                  _lastSecondaryPanPos = event.localPosition;
+                }
+              },
+              onPointerMove: (event) {
+                if (_followVmdCamera) return;
+                final prev = _lastSecondaryPanPos;
+                if (prev != null) {
+                  final delta = event.localPosition - prev;
+                  _lastSecondaryPanPos = event.localPosition;
+                  _orbitController.panBy(delta.dx, delta.dy);
+                  _cameraDirty = true;
+                }
+              },
+              onPointerUp: (_) => _lastSecondaryPanPos = null,
+              onPointerCancel: (_) => _lastSecondaryPanPos = null,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onScaleStart: (_) => _lastScaleValue = 1.0,
+                onScaleUpdate: (details) {
+                  if (_followVmdCamera) return;
+                  if (_lastSecondaryPanPos != null) return;
+                  if (details.pointerCount >= 2) {
+                    final scaleDelta = details.scale - _lastScaleValue;
+                    _lastScaleValue = details.scale;
+                    if (scaleDelta.abs() > 1e-4) {
+                      _orbitController.dollyBy(scaleDelta * 8.0);
+                    }
+                    _orbitController.panBy(
+                      details.focalPointDelta.dx,
+                      details.focalPointDelta.dy,
+                    );
+                  } else {
+                    _orbitController.orbitBy(
+                      -details.focalPointDelta.dx * 0.008,
+                      details.focalPointDelta.dy * 0.008,
+                    );
+                  }
+                  _cameraDirty = true;
+                },
+                child: ColoredBox(
+                  // The scene clears to transparent; this dark backdrop
+                  // replaces the old Filament background color (#14171C).
+                  color: const Color(0xFF14171C),
+                  child: fscene.SceneView(_scene!, camera: _camera),
+                ),
+              ),
+            )
+          else
+            Container(
+              color: Theme.of(context).colorScheme.surface,
+              alignment: Alignment.bottomCenter,
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                _sceneError ?? 'Initializing 3D viewport...',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+          if (_actors.isEmpty && !_isLoading)
+            Center(
+              child: _EmptyViewportCard(
+                onUploadPmx: _pickPmxOrZipFile,
+                onUploadVmds: _pickVmdFiles,
+              ),
+            ),
+          if (kDebugMode)
+            Positioned(
+              left: 12,
+              bottom: 12,
+              child: ValueListenableBuilder<String>(
+                valueListenable: _perfLine,
+                builder: (context, line, _) => IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      line,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (_isLoading) const Center(child: CircularProgressIndicator()),
+
+          // --- Floating chrome layer: toolbar, rail, panels, transport. ---
+          Positioned.fill(
+            child: SafeArea(
+              child: Stack(
+                children: [
+                  if (openPanel != null && !isWide)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _openPanel = null),
+                        child: const ColoredBox(color: Colors.black54),
+                      ),
+                    ),
+                  if (openPanel != null)
+                    Positioned(
+                      top: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: StudioPanelHost(
+                        kind: openPanel,
+                        width: isWide ? _panelWidth : size.width - 16,
+                        onWidthChanged: isWide
+                            ? (w) => setState(
+                                () => _panelWidth = w.clamp(
+                                  Studio.minPanelWidth,
+                                  Studio.maxPanelWidth,
+                                ),
+                              )
+                            : (_) {},
+                        onClose: () => setState(() => _openPanel = null),
+                        child: panel!,
+                      ),
+                    ),
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    top: isWide ? 8 : 56,
+                    right: panelInset + 8,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: math.max(
+                          240.0,
+                          size.width - 24 - panelInset,
                         ),
-                      Positioned(
-                        top: 12,
-                        left: 12,
-                        right: 12,
-                        child: Align(
-                          alignment: Alignment.topLeft,
-                          child: CameraHud(
-                            autoOrbit: _autoOrbit,
-                            followVmdCamera: _followVmdCamera,
-                            hasVmdCamera: _hasAnyCameraTrack,
-                            onSelectPreset: _applyCameraPreset,
-                            onResetCamera: _resetCameraToModel,
-                            onZoomIn: () {
-                              _orbitController.dollyBy(1.5);
-                              _cameraDirty = true;
+                      ),
+                      child: CameraHud(
+                        autoOrbit: _autoOrbit,
+                        followVmdCamera: _followVmdCamera,
+                        hasVmdCamera: _hasAnyCameraTrack,
+                        onSelectPreset: _applyCameraPreset,
+                        onResetCamera: _resetCameraToModel,
+                        onZoomIn: () {
+                          _orbitController.dollyBy(1.5);
+                          _cameraDirty = true;
+                        },
+                        onZoomOut: () {
+                          _orbitController.dollyBy(-1.5);
+                          _cameraDirty = true;
+                        },
+                        onToggleAutoOrbit: () =>
+                            setState(() => _autoOrbit = !_autoOrbit),
+                        onToggleVmdCamera: () => setState(() {
+                          _setFollowVmdCamera(!_followVmdCamera);
+                          _poseDirty = true;
+                        }),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 8,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: StudioRail(
+                        activeKind: openPanel,
+                        onToggle: _togglePanel,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: StudioToolbar(
+                      actorCount: _actors.length,
+                      actorCap: _actors.maxActors,
+                      onPickAny: _pickAnyMmdFiles,
+                      onPickModel: _pickPmxOrZipFile,
+                      onPickVmd: _pickVmdFiles,
+                      onPickCameraVmd: _pickCameraVmdFile,
+                    ),
+                  ),
+                  // Only the transport bar follows the frame counter.
+                  // Rebuilding the whole page every tick is what held
+                  // playback near 20 FPS in debug.
+                  Positioned(
+                    left: 8,
+                    right: panelInset + 8,
+                    bottom: 8,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 980),
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: _frameClock,
+                          builder: (context, _, __) => PlaybackBar(
+                            hasMotion: active != null || _cameraVmd != null,
+                            isPlaying: _isPlaying,
+                            currentFrame: _currentFrame,
+                            maxFrame: _effectiveMaxFrame,
+                            speed: _speed,
+                            loopMode: _loopMode,
+                            hasAudio: active?.audio != null,
+                            isMuted: _isMuted,
+                            volume: _volume,
+                            hasPreviousTrack: _activeSequenceIndex > 0,
+                            hasNextTrack:
+                                _activeSequenceIndex >= 0 &&
+                                _activeSequenceIndex + 1 < _sequence.length,
+                            activeTrackName: active?.name ?? _cameraVmd?.name,
+                            onTogglePlay: () {
+                              if (active == null && _cameraVmd == null) return;
+                              final willPlay = !_isPlaying;
+                              final maxF = _effectiveMaxFrame;
+                              setState(() {
+                                if (willPlay && maxF > 0 && _currentFrame >= maxF) {
+                                  _currentFrame = 0.0;
+                                }
+                                _isPlaying = willPlay;
+                                _poseDirty = true;
+                              });
+                              _prepareActiveAudio(autoPlay: willPlay);
                             },
-                            onZoomOut: () {
-                              _orbitController.dollyBy(-1.5);
-                              _cameraDirty = true;
+                            onStop: () {
+                              setState(() {
+                                _isPlaying = false;
+                                _currentFrame = 0.0;
+                                _poseDirty = true;
+                              });
+                              _forEachWorker(
+                                (worker) => worker.resetPhysics(),
+                              );
+                              _audioPlayer?.pause();
+                              _seekAudioToFrame(0.0);
                             },
-                            onToggleAutoOrbit: () =>
-                                setState(() => _autoOrbit = !_autoOrbit),
-                            onToggleVmdCamera: () => setState(() {
-                              _setFollowVmdCamera(!_followVmdCamera);
-                              _poseDirty = true;
-                            }),
+                            onStepFrame: (delta) {
+                              if (active == null && _cameraVmd == null) return;
+                              final maxF = _effectiveMaxFrame.toDouble();
+                              final target = (_currentFrame + delta).clamp(
+                                0.0,
+                                maxF,
+                              );
+                              setState(() {
+                                _isPlaying = false;
+                                _currentFrame = target;
+                                _frameClock.value = target;
+                                _poseDirty = true;
+                              });
+                              _audioPlayer?.pause();
+                              _seekAudioToFrame(target);
+                            },
+                            onSeek: (frame) {
+                              setState(() {
+                                _currentFrame = frame;
+                                _frameClock.value = frame;
+                                _poseDirty = true;
+                              });
+                              _forEachWorker(
+                                (worker) => worker.resetPhysics(),
+                              );
+                              _seekAudioToFrame(frame);
+                            },
+                            onSpeedChanged: (s) {
+                              setState(() => _speed = s);
+                              _audioPlayer?.setPlaybackRate(s);
+                            },
+                            onCycleLoopMode: () {
+                              const modes = MmdLoopMode.values;
+                              setState(() {
+                                _loopMode =
+                                    modes[(_loopMode.index + 1) % modes.length];
+                              });
+                            },
+                            onToggleMute: () {
+                              setState(() => _isMuted = !_isMuted);
+                              _audioPlayer?.setVolume(_isMuted ? 0.0 : _volume);
+                            },
+                            onVolumeChanged: (v) {
+                              setState(() {
+                                _volume = v;
+                                _isMuted = v == 0.0;
+                              });
+                              _audioPlayer?.setVolume(_isMuted ? 0.0 : _volume);
+                            },
+                            onPreviousTrack: () =>
+                                _selectSequenceItem(_activeSequenceIndex - 1),
+                            onNextTrack: () =>
+                                _selectSequenceItem(_activeSequenceIndex + 1),
                           ),
                         ),
                       ),
-                      if (_pmxModel == null && !_isLoading)
-                        Center(
-                          child: _EmptyViewportCard(
-                            onUploadPmx: _pickPmxOrZipFile,
-                            onUploadVmds: _pickVmdFiles,
-                          ),
-                        ),
-                      if (kDebugMode)
-                        Positioned(
-                          left: 12,
-                          bottom: 12,
-                          child: ValueListenableBuilder<String>(
-                            valueListenable: _perfLine,
-                            builder: (context, line, _) => IgnorePointer(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.55),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  line,
-                                  style: const TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 11,
-                                    color: Colors.white70,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (_isLoading)
-                        const Center(child: CircularProgressIndicator()),
-                    ],
+                    ),
                   ),
-                ),
-                if (isWide && _showInspector) inspector,
-              ],
-            ),
-          ),
-          // Only the transport bar follows the frame counter. Rebuilding the
-          // whole page every tick is what held playback near 20 FPS in debug.
-          ValueListenableBuilder<double>(
-            valueListenable: _frameClock,
-            builder: (context, _, __) => PlaybackBar(
-              hasMotion: active != null || _cameraVmd != null,
-              isPlaying: _isPlaying,
-              currentFrame: _currentFrame,
-              maxFrame: _effectiveMaxFrame,
-              speed: _speed,
-              loopMode: _loopMode,
-              hasAudio: active?.audio != null,
-              isMuted: _isMuted,
-              volume: _volume,
-              hasPreviousTrack: _activeSequenceIndex > 0,
-              hasNextTrack:
-                  _activeSequenceIndex >= 0 &&
-                  _activeSequenceIndex + 1 < _sequence.length,
-              activeTrackName: active?.name ?? _cameraVmd?.name,
-              onTogglePlay: () {
-                if (active == null && _cameraVmd == null) return;
-                final willPlay = !_isPlaying;
-                final maxF = _effectiveMaxFrame;
-                setState(() {
-                  if (willPlay && maxF > 0 && _currentFrame >= maxF) {
-                    _currentFrame = 0.0;
-                  }
-                  _isPlaying = willPlay;
-                  _poseDirty = true;
-                });
-                _prepareActiveAudio(autoPlay: willPlay);
-              },
-              onStop: () {
-                setState(() {
-                  _isPlaying = false;
-                  _currentFrame = 0.0;
-                  _poseDirty = true;
-                });
-                _worker.resetPhysics();
-                _audioPlayer?.pause();
-                _seekAudioToFrame(0.0);
-              },
-              onStepFrame: (delta) {
-                if (active == null && _cameraVmd == null) return;
-                final maxF = _effectiveMaxFrame.toDouble();
-                final target = (_currentFrame + delta).clamp(0.0, maxF);
-                setState(() {
-                  _isPlaying = false;
-                  _currentFrame = target;
-                  _frameClock.value = target;
-                  _poseDirty = true;
-                });
-                _audioPlayer?.pause();
-                _seekAudioToFrame(target);
-              },
-              onSeek: (frame) {
-                setState(() {
-                  _currentFrame = frame;
-                  _frameClock.value = frame;
-                  _poseDirty = true;
-                });
-                _worker.resetPhysics();
-                _seekAudioToFrame(frame);
-              },
-              onSpeedChanged: (s) {
-                setState(() => _speed = s);
-                _audioPlayer?.setPlaybackRate(s);
-              },
-              onCycleLoopMode: () {
-                const modes = MmdLoopMode.values;
-                setState(() {
-                  _loopMode = modes[(_loopMode.index + 1) % modes.length];
-                });
-              },
-              onToggleMute: () {
-                setState(() => _isMuted = !_isMuted);
-                _audioPlayer?.setVolume(_isMuted ? 0.0 : _volume);
-              },
-              onVolumeChanged: (v) {
-                setState(() {
-                  _volume = v;
-                  _isMuted = v == 0.0;
-                });
-                _audioPlayer?.setVolume(_isMuted ? 0.0 : _volume);
-              },
-              onPreviousTrack: () =>
-                  _selectSequenceItem(_activeSequenceIndex - 1),
-              onNextTrack: () => _selectSequenceItem(_activeSequenceIndex + 1),
+                ],
+              ),
             ),
           ),
         ],

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../mmd_animator.dart';
+import '../src/studio_theme.dart';
 
 /// Bottom transport and timeline bar for VMD / MMD sequence playback.
 class PlaybackBar extends StatelessWidget {
@@ -82,18 +83,18 @@ class PlaybackBar extends StatelessWidget {
     final effectiveMax = maxFrame > 0 ? maxFrame.toDouble() : 1.0;
     final clampedFrame = currentFrame.clamp(0.0, effectiveMax);
 
+    // Floating transport pill: rounded, hairline-bordered, and slightly
+    // translucent so the viewport reads through behind it.
     return Material(
-      color: colors.surfaceContainerLow,
-      elevation: 4,
+      color: colors.surfaceContainerLow.withValues(alpha: 0.94),
+      elevation: 2,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Studio.radius),
+        side: const BorderSide(color: Studio.hairline),
+      ),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(
-              color: colors.outlineVariant.withValues(alpha: 0.4),
-            ),
-          ),
-        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

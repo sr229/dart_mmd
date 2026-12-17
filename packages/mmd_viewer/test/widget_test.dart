@@ -11,7 +11,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('MMD Studio Viewer'), findsWidgets);
-    expect(find.text('Upload ZIP / PMX / VMD'), findsOneWidget);
+    expect(find.text('0/4 actors'), findsOneWidget);
+    expect(find.byIcon(Icons.upload_file), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow), findsOneWidget);
   });
 }
